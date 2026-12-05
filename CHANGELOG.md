@@ -2,6 +2,13 @@
 
 This changelog is maintained by Release Please from Conventional Commit titles merged into `master`.
 
+## [1.10.5](https://github.com/GaussianGuaicai/Codex-For-Copilot/compare/v1.10.4...v1.10.5) (2026-12-05)
+
+
+### Bug Fixes
+
+* Improve continuation recovery after response misses ([#136](https://github.com/GaussianGuaicai/Codex-For-Copilot/issues/136)) ([b07572a](https://github.com/GaussianGuaicai/Codex-For-Copilot/commit/b07572a3ec4bee47c3c9080560ddd575cedbceb9))
+
 ## [1.10.4](https://github.com/GaussianGuaicai/Codex-For-Copilot/compare/v1.10.3...v1.10.4) (2026-11-24)
 
 
