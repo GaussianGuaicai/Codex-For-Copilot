@@ -1330,9 +1330,10 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
       );
       if (shouldAttemptToolOutputContinuation && toolOutputContinuationCapabilityKey) {
         if (!initialStream.previousResponseIdUsed) {
-          this.recordToolOutputContinuationCapability(toolOutputContinuationCapabilityKey, false);
+          // A transport or socket change can prevent this particular attempt
+          // from using the ID; it does not establish endpoint-wide capability.
           latency.recordContext({
-            toolOutputContinuation: 'unsupported',
+            toolOutputContinuation: 'fallback-full-replay',
             toolContinuationProbeMs: toolContinuationProbeStartedAt === undefined
               ? undefined
               : Math.max(0, Date.now() - toolContinuationProbeStartedAt)
@@ -1405,9 +1406,8 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
           throw error;
         }
 
-        if (toolOutputContinuationCapabilityKey) {
-          this.recordToolOutputContinuationCapability(toolOutputContinuationCapabilityKey, false);
-        }
+        // A missing response is scoped to that response and connection. Do not
+        // disable incremental tool continuations for unrelated future turns.
         latency.recordContext({
           toolOutputContinuation: 'fallback-full-replay',
           toolContinuationStrategy: 'incremental-recovered',
@@ -1421,6 +1421,9 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
           branchId: reusableBranch?.branchId ?? null,
           previousResponseId: initialPreviousResponseId,
           reason: error.message,
+          failureKind: error.reason,
+          recoveryStrategy: 'full-replay',
+          ancestorAttempt: 'disabled-unverified',
           reuseDisabledUntilExpiry: error.disableReuseUntilExpiry
         });
 
@@ -1463,6 +1466,9 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
           branchId: reusableBranch?.branchId ?? null,
           previousResponseId: initialPreviousResponseId,
           reason: error.message,
+          failureKind: error.reason,
+          recoveryStrategy: 'full-replay',
+          ancestorAttempt: 'disabled-unverified',
           reuseDisabledUntilExpiry: error.disableReuseUntilExpiry
         });
 

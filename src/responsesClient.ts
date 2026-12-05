@@ -352,7 +352,8 @@ export async function streamResponseText(options: StreamResponseTextOptions): Pr
           'Responses API rejected previous_response_id over HTTP.',
           options.previousResponseId,
           { cause: error instanceof Error ? error : undefined },
-          true
+          true,
+          'unsupported'
         );
       }
 
@@ -369,7 +370,8 @@ export async function streamResponseText(options: StreamResponseTextOptions): Pr
           'Responses API rejected previous_response_id with an opaque HTTP 400 response.',
           options.previousResponseId,
           { cause: error instanceof Error ? error : undefined },
-          true
+          false,
+          'opaque-rejection'
         );
       }
 
@@ -377,7 +379,9 @@ export async function streamResponseText(options: StreamResponseTextOptions): Pr
         throw new ResponsesContinuationMissError(
           'Responses API rejected continuation because function calls and outputs are inconsistent with previous_response_id.',
           options.previousResponseId,
-          { cause: error instanceof Error ? error : undefined }
+          { cause: error instanceof Error ? error : undefined },
+          false,
+          'tool-integrity'
         );
       }
     }
@@ -1634,7 +1638,8 @@ class ResponsesContinuationMissError extends Error {
     message: string,
     readonly previousResponseId: string,
     options?: ErrorOptions,
-    readonly disableReuseUntilExpiry = false
+    readonly disableReuseUntilExpiry = false,
+    readonly reason: 'response-not-found' | 'unsupported' | 'opaque-rejection' | 'tool-integrity' = 'response-not-found'
   ) {
     super(message, options);
     this.name = 'ResponsesContinuationMissError';
