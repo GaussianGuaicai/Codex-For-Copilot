@@ -1316,6 +1316,7 @@ async function runUnsupportedHttpContinuationSmokeTest(streamResponseText, isCon
       if (testCase.expected) {
         assertEqual(capturedError.previousResponseId, 'resp_unsupported', `${testCase.label} response id`);
         assertEqual(capturedError.disableReuseUntilExpiry, true, `${testCase.label} disables reuse`);
+        assertEqual(capturedError.reason, 'unsupported', `${testCase.label} records unsupported classification`);
         assertEqual(capturedError.cause?.status, 400, `${testCase.label} preserves SDK cause`);
       }
     }
@@ -1368,6 +1369,7 @@ async function runHttpContinuationMissSmokeTest(streamResponseText, isResponsesC
 
     assertEqual(isResponsesContinuationMissError(capturedError), true, 'structured HTTP APIError classifies');
     assertEqual(capturedError.previousResponseId, 'resp_http_missing', 'structured HTTP response id');
+    assertEqual(capturedError.reason, 'response-not-found', 'structured HTTP miss retains its classification');
     assertEqual(capturedError.message, 'Responses API could not find previous_response_id.', 'structured HTTP message is fixed');
     assertEqual(requestCount, 1, 'structured HTTP miss is not retried by the client');
   } finally {

@@ -2627,7 +2627,7 @@ async function runStatefulMarkerOpaqueRecoverySmokeTest() {
       { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'opaque seed reply' }] },
       { role: 'user', content: 'Opaque delta', type: 'message' }
     ]), 'opaque recovery uses the canonical local snapshot');
-    assertEqual(getStatefulMarkers(recoveredParts).length, 0, 'opaque HTTP rejection emits no marker while reuse remains disabled');
+    assertEqual(getStatefulMarkers(recoveredParts).length, 1, 'opaque HTTP rejection allows reuse after successful full replay');
   } finally {
     await closeServer(server);
   }
@@ -2906,10 +2906,14 @@ async function runHttpContinuationRecoverySmokeTest({ unsupported = false, rejec
       token
     );
 
-    assertEqual(responseRequests.length, 4, 'disabled continuation avoids another rejected request');
-    assertEqual('previous_response_id' in responseRequests[3], false, 'disabled continuation omits previous response id');
+    assertEqual(responseRequests.length, unsupported ? 4 : 5, 'only explicit unsupported errors disable subsequent continuation');
+    if (!unsupported) {
+      assertEqual(responseRequests[3].previous_response_id, 'resp_recovered', 'opaque rejection permits a new response to be tried');
+    }
+    const finalRequest = responseRequests.at(-1);
+    assertEqual('previous_response_id' in finalRequest, false, 'full recovery omits previous response id');
     assertEqual(
-      JSON.stringify(responseRequests[3].input),
+      JSON.stringify(finalRequest.input),
       JSON.stringify([
         { role: 'user', content: 'First request', type: 'message' },
         { role: 'assistant', content: 'first reply', type: 'message' },
