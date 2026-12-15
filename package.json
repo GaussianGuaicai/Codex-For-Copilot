@@ -505,6 +505,7 @@
         },
         "codexModelProvider.model": {
           "type": "string",
+          "scope": "application",
           "default": "gpt-5.5",
           "description": "Fallback model ID used only when upstream model discovery is unavailable.",
           "tags": [
@@ -540,8 +541,9 @@
         },
         "codexModelProvider.includeHiddenModels": {
           "type": "boolean",
+          "scope": "application",
           "default": false,
-          "description": "Include every otherwise callable model that the upstream catalog marks hidden. API-key compatibility filtering still applies.",
+          "description": "Not recommended. Also list models that the upstream catalog marks hidden. Hidden models are not offered for general use: they may be internal, experimental, or retired, and can stop working without notice. API-key compatibility filtering still applies.",
           "tags": [
             "advanced"
           ]
@@ -559,6 +561,7 @@
         },
         "codexModelProvider.modelAliases": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "additionalProperties": {
             "type": "string"

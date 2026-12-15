@@ -568,11 +568,7 @@ function isModelVisible(
     return false;
   }
 
-  const slug = typeof model.slug === 'string' ? model.slug.trim().toLowerCase() : '';
-  if (slug === 'codex-auto-review') {
-    return true;
-  }
-
+  // Hidden models are not offered to this client; show them only when the user opts in.
   if (typeof model.visibility === 'string') {
     const visibility = model.visibility.trim().toLowerCase();
     if (visibility === 'hidden' || visibility === 'hide') {

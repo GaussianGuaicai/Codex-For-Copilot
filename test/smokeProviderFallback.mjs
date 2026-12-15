@@ -833,8 +833,8 @@ async function runModelCatalogMetadataSmokeTest() {
 
     assertEqual(
       defaultAccountCatalog.map((model) => model.slug).join(','),
-      'gpt-5.3-codex-spark,codex-auto-review',
-      'hidden upstream models stay filtered by default while hidden Auto Review remains available'
+      'gpt-5.3-codex-spark',
+      'hidden upstream models, including Auto Review, stay filtered by default'
     );
     assertEqual(
       accountCatalog.map((model) => model.slug).join(','),
