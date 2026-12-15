@@ -7,6 +7,7 @@
 ## Key Files
 
 - `smokeResponsesClient.mjs`: local mock coverage for HTTP transport, WebSocket transport, WebSocket-to-HTTP fallback, and reasoning-item identity.
+- `smokeAccountLimitsView.mjs`: account-limits view coverage proving it reports usage without switching accounts.
 - `smokeAuth.mjs`: local coverage for OAuth credential parsing, multi-owner account storage, token refresh, and the VS Code authentication-session lifecycle.
 - `extensionHostSmoke.cjs`: asserts the manifest declares the Codex VS Code AuthenticationProvider before exercising the language-model boundary.
 - `smokeCodexRequestBuilder.mjs`: request-shape coverage, including configured-instruction preservation for requests with function tools.
@@ -71,3 +72,4 @@
 - Continuation state tests must prove snapshot mutation cannot leak back into the stored branch state.
 - Account-usage smoke tests must cover root `spend_control.individual_limit` precedence over additional model windows, rate-limit-bucket Credit budgets, dynamic server-provided rate-window labels, legacy balance fallback, and malformed Credit-budget fallback without a real account request.
 - Account-usage request smoke coverage must verify configured identity headers override the credential-default user agent.
+- Usage-limit messages and the account-limits view must never suggest or offer switching accounts as a way past a limit; account switching stays in its own command.

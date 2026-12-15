@@ -7324,15 +7324,15 @@ async function runProviderLimitErrorSmokeTest() {
   try {
     for (const { code, backendMessage, expectedMessage } of [
       { code: 'usage_limit_reached', backendMessage: 'The usage limit has been reached.',
-        expectedMessage: 'Codex usage limit reached. Try again after your usage resets, or switch accounts.' },
+        expectedMessage: 'Codex usage limit reached. Try again after your usage resets.' },
       { code: 'usage_limit_reached', backendMessage: 'Backend detail. Try again at 12:00.',
-        expectedMessage: 'Codex usage limit reached. Try again at 12:00, or switch accounts.' },
+        expectedMessage: 'Codex usage limit reached. Try again at 12:00.' },
       { code: 'rate_limit_exceeded', backendMessage: 'Backend detail. Try again in 12.3s.',
         expectedMessage: 'Codex is temporarily rate limited. Try again in 12.3s.' },
       { code: 'rate_limit_exceeded', backendMessage: 'Too many requests.',
         expectedMessage: 'Codex is temporarily rate limited. Try again shortly.' },
       { code: 'usage_limit_reached', backendMessage: '429 {"error":{"message":"Usage limit reached. try again tomorrow."}}',
-        expectedMessage: 'Codex usage limit reached. Try again tomorrow, or switch accounts.' },
+        expectedMessage: 'Codex usage limit reached. Try again tomorrow.' },
       { code: 'invalid_request_error', backendMessage: 'Backend detail. Try again at 12:00.' }
     ]) {
       let requests = 0;
