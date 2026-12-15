@@ -19,7 +19,6 @@ import {
 } from './nativeToolSearch/nativeToolGroupingBridge';
 import { getNativeToolSearchRuntimeStatus } from './nativeToolSearch/nativeToolSearchStatus';
 import { getLastEffectiveCodexProtocol } from './codexProtocol';
-import { CodexIdentityManager } from './codexIdentity';
 import { registerWebSearchTool } from './hostedTools/webSearchTool';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -60,7 +59,6 @@ export function activate(context: vscode.ExtensionContext): void {
   logger.debug('extension.model-provider-registered', {
     activationMs: Math.round(performance.now() - activationStartedAt)
   });
-  const webSearchIdentityManager = new CodexIdentityManager(context.globalState);
 
   context.subscriptions.push(authManager, authManager.onDidChangeAuth((event) => {
     logger.child('auth').info('auth.changed', { reason: event.reason, accountKey: event.accountKey });
@@ -78,11 +76,7 @@ export function activate(context: vscode.ExtensionContext): void {
       authenticationProvider,
       { supportsMultipleAccounts: true }
     ),
-    registerWebSearchTool({
-      context,
-      authManager,
-      createIdentity: () => webSearchIdentityManager.createThread()
-    }),
+    registerWebSearchTool(),
     vscode.commands.registerCommand('codexModelProvider.openDebugLogs', () => {
       logger.debug('command.open-logs');
       outputChannel.show(true);

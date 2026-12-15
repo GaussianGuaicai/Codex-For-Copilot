@@ -35,40 +35,32 @@ try {
   assertEqual(plan.responseTools[0].filters.allowed_domains[0], 'example.com', 'hosted tool applies allowed domains');
   assertEqual(plan.webSearchEnabled, true, 'web search selection is recorded');
 
-  // The single visible tool now carries a `{ query }` schema for non-Codex
-  // models. Codex must still strip it from function tools so the schema never
-  // leaks into the hosted request.
-  const querySchemaTool = {
+  // The visible tool takes no arguments: it only selects the hosted tool, and
+  // the Codex backend writes its own queries. Codex must turn it into that tool.
+  const noArgumentTool = {
     name: CODEX_WEB_SEARCH_TOOL_NAME,
     description: 'Search the web for up-to-date information.',
-    inputSchema: {
-      type: 'object',
-      properties: { query: { type: 'string' } },
-      required: ['query'],
-      additionalProperties: false
-    }
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   };
-  const querySchemaPlan = resolveHostedToolPlan([clientTool, querySchemaTool], {
+  const noArgumentPlan = resolveHostedToolPlan([clientTool, noArgumentTool], {
     externalWebAccess: true,
     contextSize: undefined,
     allowedDomains: []
   });
-  assertEqual(querySchemaPlan.clientTools.length, 1, 'query-schema web search tool is removed from Codex function tools');
   assertEqual(
-    querySchemaPlan.clientTools.some((tool) => tool.name === CODEX_WEB_SEARCH_TOOL_NAME),
+    noArgumentPlan.clientTools.some((tool) => tool.name === CODEX_WEB_SEARCH_TOOL_NAME),
     false,
-    'the { query } schema never leaks into Codex function tools'
+    'the no-argument web search tool never enters Codex function tools'
   );
-  assertEqual(querySchemaPlan.responseTools[0].type, 'web_search', 'Codex still plans the hosted web_search tool');
+  assertEqual(noArgumentPlan.responseTools[0]?.type, 'web_search', 'Codex still plans the hosted web_search tool');
 
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const declaredTool = manifest.contributes.languageModelTools.find((tool) => tool.name === CODEX_WEB_SEARCH_TOOL_NAME);
-  assertEqual(declaredTool?.inputSchema?.properties?.query?.type, 'string', 'the visible tool declares a query argument');
-  assertEqual(declaredTool?.inputSchema?.required?.[0], 'query', 'the visible tool requires the query argument');
+  assertEqual(Object.keys(declaredTool?.inputSchema?.properties ?? { missing: true }).length, 0, 'the visible tool takes no arguments');
   assertEqual(
-    declaredTool?.modelDescription,
-    'Search the web for up-to-date information.',
-    'the visible tool description is model-neutral'
+    declaredTool?.modelDescription?.includes('Works only with Codex for Copilot models'),
+    true,
+    'the visible tool tells other models it is Codex-only'
   );
 
   const lifecycle = projectHostedToolLifecycleEvent({

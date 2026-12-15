@@ -25,7 +25,7 @@ Codex For Copilot is a lightweight VS Code Language Model Provider that connects
 - **Fast streaming transport** — supports reusable WebSocket sessions with HTTP fallback.
 - **Overload recovery** — retries the known temporary server-overload response twice with a short backoff before any visible response or tool call; otherwise the error remains available for manual retry.
 - **VS Code tool support** — forwards built-in, extension, and MCP tool calls through the Responses API.
-- **Hosted Web Search** — optionally gives Codex live web access through OpenAI's native Responses tool, with clickable sources. The same `#webSearch` tool also works with other tool-capable VS Code models.
+- **Hosted Web Search** — optionally gives Codex live web access through OpenAI's native Responses tool, with clickable sources. The `#webSearch` tool works only with Codex models.
 - **Optional Native Tool Search** — lets compatible Codex models search selected Agent tools on demand when you explicitly enable it.
 - **Conversation continuity** — reuses compatible response branches for efficient follow-up turns.
 - **Usage visibility** — shows available account limits or Credits in the status bar when supplied by the backend.
@@ -57,7 +57,7 @@ The global `codexModelProvider.contextWindowMode` setting defaults to **auto**, 
 
 The optional `codexModelProvider.effectiveContextWindowPercent` setting overrides the effective input budget percentage globally (1–100, including decimals). When unset, the extension uses each model's catalog percentage, or 95% if unavailable. For example, a 500K raw window at 95% gives a 475K input budget. Changing these settings does not raise the backend's actual limit; a higher percentage leaves less room for output and counting inaccuracies. Agents may display a total that includes an output allowance. After changing settings, reselect the model or start a new session if an existing session retains old metadata.
 
-To give a request live web access, enable **Web Search** in the Chat tools picker or reference `#webSearch` in the prompt. With a Codex model the Codex backend executes the search directly through OpenAI's hosted `web_search` tool. With any other tool-capable VS Code model, the same `#webSearch` tool runs one isolated Responses request that also uses OpenAI's hosted `web_search` tool and returns the synthesized answer plus sources.
+To give a request live web access, enable **Web Search** in the Chat tools picker or reference `#webSearch` in the prompt. With a Codex model the Codex backend executes the search directly through OpenAI's hosted `web_search` tool. Models from other providers, and other extensions invoking the tool, get an error and no search runs, so your ChatGPT plan is never spent outside Codex models.
 
 Web Search settings under **Settings → Extensions → Codex** let you choose live or cached access, search context size, and an optional domain allowlist. You can also choose whether Chat shows compact statuses, search/open/find actions, or actions with clickable source pages.
 
