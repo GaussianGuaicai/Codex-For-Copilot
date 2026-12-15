@@ -470,6 +470,11 @@ try {
   const multiAccountSessions = await multiAccountProvider.getSessions(undefined, {});
   assertEqual(multiAccountSessions.length, 3, 'each stored owner produces a VS Code authentication session');
   assertEqual(new Set(multiAccountSessions.map((session) => session.id)).size, 3, 'stored owners produce distinct VS Code authentication session IDs');
+  for (const session of multiAccountSessions) {
+    const stored = await multiAccountManager.getStoredCredentialSnapshot(session.account.id);
+    assertEqual(session.accessToken === stored.accessToken, false, 'a VS Code session never carries the stored ChatGPT access token');
+    assertEqual(session.accessToken.startsWith(auth.CODEX_SESSION_TOKEN_PREFIX), true, 'a VS Code session carries an opaque placeholder');
+  }
   multiAccountProvider.dispose();
   multiAccountManager.dispose();
 
@@ -760,6 +765,8 @@ try {
   ]) {
     assertEqual(manifestSettings[`codexModelProvider.${name}`]?.scope, 'application', `codexModelProvider.${name} is an application-scoped setting`);
   }
+  const manifestAuthProvider = manifest.contributes.authentication.find((provider) => provider.id === auth.CODEX_AUTHENTICATION_PROVIDER_ID);
+  assertEqual(manifestAuthProvider?.authorizationServerGlobs, undefined, 'the authentication provider is not offered to MCP authorization servers');
 
   const pkce = auth.generateCodexPkce();
   assertEqual(pkce.verifier.length >= 43, true, 'PKCE verifier has RFC-compliant length');
@@ -955,13 +962,20 @@ try {
   const session = await authenticationProvider.createSession(['openid'], {});
   await flushEvents();
   assertEqual(session.account.id, 'acct_1', 'session uses Codex account ID');
+  assertEqual(session.accessToken.includes('initial-access-token'), false, 'the created session does not expose the access token');
   assertEqual(fakeAuthManager.credentialSnapshotCalls, 0, 'session enumeration avoids refresh-capable credential reads');
   assertEqual(fakeAuthManager.storedCredentialSnapshotCalls > 0, true, 'session enumeration reads stored credential snapshots');
   assertEqual(sessionChanges[0].added[0].id, session.id, 'sign-in adds a VS Code session');
   signedInSnapshot = { ...signedInSnapshot, accessToken: 'refreshed-access-token', revision: 'second' };
   authChanges.fire({ reason: 'tokensRefreshed' });
   await flushEvents();
-  assertEqual(sessionChanges[1].changed[0].accessToken, 'refreshed-access-token', 'token refresh updates the VS Code session');
+  assertEqual(sessionChanges[1].changed[0].id, session.id, 'token refresh updates the VS Code session');
+  assertEqual(sessionChanges[1].changed[0].accessToken.includes('refreshed-access-token'), false, 'the refreshed session does not expose the access token');
+  assertEqual(sessionChanges[1].changed[0].accessToken === session.accessToken, false, 'the refreshed session placeholder changes with the credential revision');
+  assertEqual(sessionChanges[1].changed[0].accessToken, auth.CODEX_SESSION_TOKEN_PREFIX + 'second', 'the refreshed session placeholder names the new credential revision');
+  authChanges.fire({ reason: 'activeAccountChanged' });
+  await flushEvents();
+  assertEqual(sessionChanges.length, 2, 'an auth event without a credential change does not report a changed session');
   await authenticationProvider.removeSession(session.id);
   await flushEvents();
   assertEqual(sessionChanges[2].removed[0].id, session.id, 'sign-out removes the VS Code session');

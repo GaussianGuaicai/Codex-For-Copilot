@@ -5,6 +5,13 @@ import type { CodexAuthChangeEvent, CodexCredentialSnapshot } from './codexAuthT
 
 export const CODEX_AUTHENTICATION_PROVIDER_ID = 'codex-for-copilot';
 
+/**
+ * Prefix of the opaque value placed in AuthenticationSession.accessToken. Any extension the
+ * user approves can read a session's accessToken, and ChatGPT tokens must not be shared, so
+ * sessions only report sign-in state. This extension reads credentials from CodexAuthManager.
+ */
+export const CODEX_SESSION_TOKEN_PREFIX = 'codex-for-copilot-session:';
+
 const supportedScopes = CODEX_OAUTH.scopes.split(' ');
 
 export class CodexAuthenticationProvider implements vscode.AuthenticationProvider, vscode.Disposable {
@@ -65,6 +72,7 @@ export class CodexAuthenticationProvider implements vscode.AuthenticationProvide
 
     const added = nextSessions.filter((session) => !previous.has(session.id));
     const removed = [...previous.values()].filter((session) => !next.has(session.id));
+    // The placeholder accessToken carries the credential revision, so a refresh changes it.
     const changed = nextSessions.filter((session) => {
       const prior = previous.get(session.id);
       return prior !== undefined && prior.accessToken !== session.accessToken;
@@ -104,7 +112,9 @@ function toAuthenticationSession(account: { accountKey: string; source: string; 
   const label = account.email ?? account.accountId ?? 'ChatGPT';
   return {
     id: `${account.source}:${account.accountKey}`,
-    accessToken: snapshot.accessToken,
+    // Opaque placeholder: never expose the ChatGPT access token to other extensions.
+    // It carries the credential revision, which is random per credential, so a refresh changes it.
+    accessToken: `${CODEX_SESSION_TOKEN_PREFIX}${snapshot.revision}`,
     account: {
       id: account.accountKey,
       label

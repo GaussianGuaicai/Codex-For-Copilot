@@ -29,7 +29,7 @@
 - Keep provider-visible callback semantics transport-agnostic: HTTP and WebSocket must report the same deltas and terminal events.
 - Retry the explicit temporary server-overload response only before visible output, with bounded backoff and cancellation; reset provider attempt state and never replay visible tool calls.
 - Keep ChatGPT Codex compatibility logic centralized in `responsesClient.ts`, `config.ts`, and `secrets.ts`; do not duplicate header or base URL normalization across call sites.
-- Native ChatGPT OAuth credentials must be exposed through the `codex-for-copilot` VS Code AuthenticationProvider and emit added, changed, or removed session events when credential state changes.
+- Native ChatGPT OAuth sign-in state must be exposed through the `codex-for-copilot` VS Code AuthenticationProvider and emit added, changed, or removed session events when the credential revision changes. Session `accessToken` values are opaque placeholders: never put a ChatGPT access or refresh token in an AuthenticationSession, because any extension the user approves can read it.
 - Local Codex account keys are opaque storage identities. Reuse one only for a verified matching ChatGPT user plus workspace (or legacy email plus workspace); never deduplicate by workspace ID alone.
 - Account selection UI must use readable email, source, and state labels. Show a concise remote workspace fingerprint in details when available, but never opaque local account keys or full remote IDs.
 - The loopback OAuth URL uses `localhost` but follows the upstream registered flow by binding `127.0.0.1`; callback responses must close browser connections, and server cleanup must never block credential persistence.
