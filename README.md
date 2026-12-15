@@ -205,6 +205,8 @@ When you sign in with ChatGPT, requests use your own ChatGPT account and count t
 
 Your use remains subject to the [OpenAI terms and policies](https://openai.com/policies/) that apply to you, such as the [Terms of Use](https://openai.com/policies/row-terms-of-use/) ([EEA, Switzerland, and UK](https://openai.com/policies/terms-of-use/)) and the [Usage Policies](https://openai.com/policies/usage-policies/). OpenAI can restrict, suspend, or close accounts that breach them. Use only accounts that belong to you, don't share your credentials or act on behalf of other people, and don't switch between accounts to get around usage limits.
 
+If you sign in with a ChatGPT Business, Enterprise, or Edu workspace, your organization's agreement with OpenAI, such as the [Services Agreement](https://openai.com/policies/services-agreement/), applies instead of the Terms of Use; the Usage Policies still apply. Under that agreement your organization is responsible for how its members use the workspace, each seat is for one person only, and usage limits must not be circumvented, so check with your workspace admin before using this extension with a work or school account.
+
 ## Trademarks
 
 Codex For Copilot is an independent open-source project. It is not affiliated with, endorsed by, or sponsored by OpenAI, GitHub, or Microsoft. "OpenAI", "ChatGPT", and "Codex" are trademarks of OpenAI. "GitHub" and "GitHub Copilot" are trademarks of GitHub, Inc.
