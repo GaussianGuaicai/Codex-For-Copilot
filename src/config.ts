@@ -7,6 +7,7 @@ import {
   type CodexRequestIdentityProfile,
   type RequestIdentitySettings
 } from './codexRequestIdentity';
+import { DEFAULT_CODEX_BASE_URL } from './secrets';
 
 export const CODEX_CATALOG_CLIENT_VERSION = '999.0.0';
 
@@ -56,7 +57,7 @@ export function getProviderConfig(): ProviderConfig {
   const config = vscode.workspace.getConfiguration('codexModelProvider');
 
   return {
-    baseURL: config.get('baseURL', 'https://chatgpt.com/backend-api/codex/responses'),
+    baseURL: config.get('baseURL', DEFAULT_CODEX_BASE_URL),
     clientVersion: config.get('clientVersion', CODEX_CATALOG_CLIENT_VERSION),
     credentialsSource: config.get('credentialsSource', 'auto'),
     transport: normalizeTransport(config.get('transport', 'auto')),

@@ -21,6 +21,10 @@ const require = createRequire(import.meta.url);
 let performanceNow = () => Date.now();
 const performanceMock = { now: () => performanceNow() };
 const warningMessages = [];
+/** Every warning dialog with its buttons, and the button the next one returns (none by default). */
+const warningDialogs = [];
+let nextWarningAction;
+const executedCommands = [];
 let rewriteWebSocketURL;
 let configurationChangeListener;
 
@@ -151,12 +155,16 @@ const vscodeMock = {
     Required: 2
   },
   window: {
-    async showWarningMessage(message) {
+    async showWarningMessage(message, ...items) {
       warningMessages.push(message);
+      warningDialogs.push({ message, items: items.filter((item) => typeof item === 'string') });
+      return nextWarningAction;
     }
   },
   commands: {
-    async executeCommand() {}
+    async executeCommand(...args) {
+      executedCommands.push(args);
+    }
   },
   workspace: {
     getConfiguration(section) {
@@ -228,6 +236,7 @@ try {
   await runReasoningEffortTransitionSmokeTest({ supportsUpdates: false });
   if (process.env.CODEX_TEST_REASONING_ONLY !== '1') {
     await runProviderLimitErrorSmokeTest();
+    await runCustomEndpointCredentialDialogSmokeTest();
     runCanonicalReplayIntegritySmokeTest();
     await runUnauthorizedLegacyToolCallSmokeTest();
     await runNativeReplayValidationSmokeTest();
@@ -655,6 +664,56 @@ async function runNativeReplayValidationSmokeTest() {
     configValues.transport = originalTransport;
     await closeServer(server);
   }
+}
+
+/** A custom endpoint withholds ChatGPT credentials; the dialog must offer a remedy that works for the source. */
+async function runCustomEndpointCredentialDialogSmokeTest() {
+  const originalBaseURL = configValues.baseURL;
+  const originalCredentialsSource = configValues.credentialsSource;
+  const savedHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  // An empty home keeps the developer's own ~/.codex/auth.json OPENAI_API_KEY out of the test.
+  process.env.HOME = join(tempDir, 'empty-home');
+  process.env.USERPROFILE = process.env.HOME;
+  configValues.baseURL = 'https://relay.example/backend-api/codex/responses';
+  const context = { secrets: { async get() { return undefined; } }, subscriptions: [] };
+  const discover = async (credentialsSource, action) => {
+    configValues.credentialsSource = credentialsSource;
+    warningDialogs.length = 0;
+    executedCommands.length = 0;
+    nextWarningAction = action;
+    const models = await new CodexModelProvider(context, createOutputChannel())
+      .provideLanguageModelChatInformation({ silent: false }, createCancellationToken());
+    assertEqual(models.length, 0, `${credentialsSource}: no models are listed without credentials`);
+    assertEqual(warningDialogs.length, 1, `${credentialsSource}: one credentials dialog is shown`);
+    return { dialog: warningDialogs[0], commands: executedCommands.map((args) => args.join(' ')) };
+  };
+
+  try {
+    const auto = await discover('auto', 'Set API Key');
+    assertEqual(JSON.stringify(auto.dialog.items), JSON.stringify(['Open Settings', 'Set API Key', 'Cancel']), 'auto: the dialog offers to save an API key');
+    assertEqual(JSON.stringify(auto.commands), JSON.stringify(['codexModelProvider.setApiKey']), 'auto: Set API Key runs its command');
+
+    const codexAuth = await discover('codexAuth', 'Change Credential Source');
+    assertEqual(
+      JSON.stringify(codexAuth.dialog.items),
+      JSON.stringify(['Open Settings', 'Change Credential Source', 'Cancel']),
+      'codexAuth: the dialog offers the credential source instead of a saved API key it would not read'
+    );
+    assertEqual(codexAuth.dialog.message.includes('credentialsSource to "auto"'), true, 'codexAuth: the message names the credential source change');
+    assertEqual(
+      JSON.stringify(codexAuth.commands),
+      JSON.stringify(['workbench.action.openSettings codexModelProvider.credentialsSource']),
+      'codexAuth: Change Credential Source opens that setting'
+    );
+  } finally {
+    nextWarningAction = undefined;
+    configValues.baseURL = originalBaseURL;
+    configValues.credentialsSource = originalCredentialsSource;
+    for (const [name, value] of Object.entries(savedHome)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+  console.log('Smoke test passed: a custom endpoint\'s credentials dialog offers a remedy that works for the credential source.');
 }
 
 async function runModelCatalogMetadataSmokeTest() {

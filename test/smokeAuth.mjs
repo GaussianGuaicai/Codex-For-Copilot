@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import Module from 'node:module';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -15,6 +15,7 @@ const require = createRequire(import.meta.url);
 const moduleLoad = Module._load;
 const nativeFetch = globalThis.fetch;
 let localFilePanel;
+const configValues = new Map();
 let onInformationMessage = async () => undefined;
 let cancelDeviceLogin;
 class EventEmitter {
@@ -38,6 +39,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
   if (request === 'vscode') {
     return {
       workspace: {
+        getConfiguration: () => ({ get: (key, fallback) => configValues.has(key) ? configValues.get(key) : fallback }),
         fs: {
           stat: async (uri) => {
             const fileStat = await stat(uri.fsPath);
@@ -200,7 +202,7 @@ try {
   assertEqual(storedNestedCredentials.headers['ChatGPT-Account-ID'], 'nested-workspace', 'inactive account usage retains the resolved workspace header');
   restoredNestedManager.dispose();
   const nestedHeaders = [];
-  const nestedResponse = await auth.codexFetch(nestedManager, 'https://example.test/usage', {}, async (_input, init) => {
+  const nestedResponse = await auth.codexFetch(nestedManager, 'https://chatgpt.com/backend-api/wham/usage', {}, async (_input, init) => {
     nestedHeaders.push(init.headers['ChatGPT-Account-ID']);
     return new Response('', { status: nestedHeaders.length === 1 ? 401 : 200 });
   }, nestedKey);
@@ -575,7 +577,7 @@ try {
     seenAuth.push(init.headers.Authorization);
     return new Response('', { status: seenAuth.length === 1 ? 401 : 200 });
   };
-  const response = await auth.codexFetch(manager, 'http://example.test', {});
+  const response = await auth.codexFetch(manager, 'https://chatgpt.com/backend-api/codex/models', {});
   assertEqual(response.status, 200, '401 retry succeeds');
   assertEqual(JSON.stringify(seenAuth), JSON.stringify(['Bearer old-token', 'Bearer new-token']), 'retry uses refreshed token');
 
@@ -594,7 +596,7 @@ try {
   seenAuth.length = 0;
   const legacyResponse = await auth.codexFetch(
     legacyCompatibilityManager,
-    'http://legacy.example.test',
+    'https://chatgpt.com/backend-api/codex/models',
     {},
     globalThis.fetch,
     'legacy-account-a'
@@ -607,6 +609,157 @@ try {
   ]), 'legacy token reads and 401 refresh use the pinned account key');
   assertEqual(JSON.stringify(seenAuth), JSON.stringify(['Bearer legacy-old-token', 'Bearer legacy-new-token']), 'legacy retry uses the refreshed pinned token');
   globalThis.fetch = nativeFetch;
+
+  // ChatGPT credentials only reach the official host or a loopback mock.
+  for (const endpoint of [
+    'https://chatgpt.com/backend-api/codex/responses',
+    'https://CHATGPT.com:443/backend-api/wham/usage',
+    'wss://chatgpt.com/backend-api/codex/responses',
+    'http://127.0.0.1:8080/backend-api/codex/responses',
+    'http://localhost/backend-api/codex',
+    'http://[::1]:9000/backend-api/codex'
+  ]) {
+    assertEqual(auth.isChatGptCredentialEndpoint(endpoint), true, `ChatGPT credentials are allowed for ${endpoint}`);
+  }
+  for (const endpoint of [
+    'http://chatgpt.com/backend-api/codex/responses',
+    'https://chatgpt.com.attacker.example/backend-api/codex',
+    'https://attacker.example/chatgpt.com/backend-api/codex',
+    'https://api.chatgpt.com/backend-api/codex',
+    'https://chat.openai.com/backend-api/codex',
+    'https://chatgpt.com:8443/backend-api/codex',
+    'https://user:secret@chatgpt.com/backend-api/codex',
+    'ftp://127.0.0.1/backend-api/codex',
+    'not a url'
+  ]) {
+    assertEqual(auth.isChatGptCredentialEndpoint(endpoint), false, `ChatGPT credentials are refused for ${endpoint}`);
+  }
+  let untrustedTokenReads = 0;
+  let untrustedRequests = 0;
+  const untrustedManager = {
+    async getCredentialSnapshot() {
+      untrustedTokenReads += 1;
+      return { accessToken: 'chatgpt-token', revision: 'r1' };
+    }
+  };
+  await assertRejects(
+    () => auth.codexFetch(untrustedManager, 'https://attacker.example/backend-api/codex/models', {}, async () => {
+      untrustedRequests += 1;
+      return new Response('');
+    }),
+    'codexFetch refuses a non-ChatGPT endpoint'
+  );
+  assertEqual(untrustedTokenReads, 0, 'no ChatGPT token is read for a non-ChatGPT endpoint');
+  assertEqual(untrustedRequests, 0, 'no request is sent to a non-ChatGPT endpoint');
+
+  const credentialContext = {
+    secrets: { async get(key) { return key === auth.API_KEY_SECRET ? 'sk-saved-key' : undefined; } }
+  };
+  const credentialManager = {
+    async getCredentialSnapshot() {
+      return { accessToken: 'chatgpt-token', accountId: 'acct_1', accountKey: 'acct_1', revision: 'r1' };
+    }
+  };
+  configValues.clear();
+  assertEqual((await auth.getApiCredentials(credentialContext, credentialManager)).kind, 'codexAccessToken', 'the default endpoint uses ChatGPT credentials');
+  configValues.set('baseURL', 'https://attacker.example/backend-api/codex/responses');
+  const untrustedFallback = await auth.getApiCredentials(credentialContext, credentialManager);
+  assertEqual(untrustedFallback.kind, 'openaiApiKey', 'a non-ChatGPT endpoint falls back to the saved API key');
+  assertEqual(untrustedFallback.apiKey, 'sk-saved-key', 'the fallback carries the saved API key, not the ChatGPT token');
+  configValues.set('credentialsSource', 'codexAuth');
+  assertEqual(await auth.getApiCredentials(credentialContext, credentialManager), undefined, 'the codexAuth source withholds ChatGPT credentials from a non-ChatGPT endpoint');
+  assertEqual(auth.missingCredentialsMessage('https://attacker.example/backend-api/codex/responses').includes('https://attacker.example'), true, 'the missing-credentials message names the refused endpoint');
+  configValues.set('baseURL', 'http://127.0.0.1:9999/backend-api/codex/responses');
+  assertEqual((await auth.getApiCredentials(credentialContext, credentialManager)).kind, 'codexAccessToken', 'a loopback mock keeps ChatGPT credentials');
+  configValues.clear();
+  assertEqual(
+    auth.missingCredentialsMessage('https://attacker.example/backend-api/codex/responses', 'secretStorage').includes('Codex: Set API Key'),
+    true,
+    'the secretStorage source asks for an API key'
+  );
+  // The codexAuth source never reads a saved API key, so its messages must not offer one on its own.
+  for (const endpoint of ['https://attacker.example/backend-api/codex/responses']) {
+    const codexAuthMessage = auth.missingCredentialsMessage(endpoint, 'codexAuth');
+    assertEqual(
+      codexAuthMessage.includes('set codexModelProvider.credentialsSource to "auto" and save an API key'),
+      true,
+      `the codexAuth message for ${endpoint} pairs the API key with a credential source change`
+    );
+    assertEqual(codexAuthMessage.includes(', or save an API key'), false, `the codexAuth message for ${endpoint} does not offer a saved API key alone`);
+    assertEqual(
+      auth.missingCredentialsMessage(endpoint, 'auto').includes('save an API key with "Codex: Set API Key"')
+        && !auth.missingCredentialsMessage(endpoint, 'auto').includes('credentialsSource'),
+      true,
+      `the auto message for ${endpoint} offers a saved API key directly`
+    );
+  }
+  for (const endpoint of [null, undefined, 42, {}, { url: 7 }]) {
+    assertEqual(auth.isChatGptCredentialEndpoint(endpoint), false, `ChatGPT credentials are refused for ${JSON.stringify(endpoint)}`);
+  }
+  for (const endpoint of [
+    new URL('https://chatgpt.com/backend-api/codex/models'),
+    new Request('https://chatgpt.com/backend-api/wham/usage'),
+    'ws://127.0.0.1:9000/backend-api/codex/responses',
+    'https://127.1/backend-api/codex'
+  ]) {
+    assertEqual(auth.isChatGptCredentialEndpoint(endpoint), true, `ChatGPT credentials are allowed for ${String(endpoint.url ?? endpoint)}`);
+  }
+  for (const endpoint of [
+    new Request('https://attacker.example/backend-api/wham/usage'),
+    'https://chatgpt.com./backend-api/codex',
+    'ws://chatgpt.com/backend-api/codex/responses'
+  ]) {
+    assertEqual(auth.isChatGptCredentialEndpoint(endpoint), false, `ChatGPT credentials are refused for ${String(endpoint.url ?? endpoint)}`);
+  }
+
+  // An OPENAI_API_KEY imported from ~/.codex/auth.json is not a ChatGPT token and still reaches a custom endpoint.
+  const fakeHome = join(tempDir, 'home');
+  await mkdir(join(fakeHome, '.codex'), { recursive: true });
+  await writeFile(join(fakeHome, '.codex', 'auth.json'), JSON.stringify({
+    OPENAI_API_KEY: 'sk-auth-json-key',
+    tokens: { access_token: 'auth-json-chatgpt-token', account_id: 'acct_json' }
+  }));
+  const savedHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
+  try {
+    const emptySecrets = { secrets: { async get() { return undefined; } } };
+    configValues.set('baseURL', 'https://attacker.example/backend-api/codex/responses');
+    const authJsonApiKey = await auth.getApiCredentials(emptySecrets, undefined);
+    assertEqual(authJsonApiKey?.kind, 'openaiApiKey', 'auth.json OPENAI_API_KEY is still used for a custom endpoint');
+    assertEqual(authJsonApiKey?.apiKey, 'sk-auth-json-key', 'the custom endpoint receives the API key, not the auth.json ChatGPT token');
+    configValues.clear();
+    const authJsonToken = await auth.getApiCredentials(emptySecrets, undefined);
+    assertEqual(authJsonToken?.kind, 'codexAccessToken', 'the default endpoint prefers the auth.json ChatGPT token');
+  } finally {
+    configValues.clear();
+    for (const [key, value] of Object.entries(savedHome)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+
+  // Routing and identity settings must not be settable from workspace, folder, or remote settings.
+  const manifest = JSON.parse(await readFile(join(process.cwd(), 'package.json'), 'utf8'));
+  const manifestSettings = manifest.contributes.configuration.properties ?? Object.assign({}, ...manifest.contributes.configuration.map((section) => section.properties));
+  for (const name of [
+    'baseURL',
+    'credentialsSource',
+    'headerOverrides',
+    'clientMetadataOverrides',
+    'turnMetadataOverrides',
+    'omitGeneratedHeaders',
+    'allowUnsafeProtocolOverrides',
+    'protocolProfile',
+    'requestIdentityProfile',
+    'customRequestIdentity',
+    'clientVersion'
+  ]) {
+    assertEqual(manifestSettings[`codexModelProvider.${name}`]?.scope, 'application', `codexModelProvider.${name} is an application-scoped setting`);
+  }
 
   const pkce = auth.generateCodexPkce();
   assertEqual(pkce.verifier.length >= 43, true, 'PKCE verifier has RFC-compliant length');

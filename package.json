@@ -223,11 +223,13 @@
       "properties": {
         "codexModelProvider.baseURL": {
           "type": "string",
+          "scope": "application",
           "default": "https://chatgpt.com/backend-api/codex/responses",
           "description": "ChatGPT Codex backend URL used for both /responses and /models discovery."
         },
         "codexModelProvider.clientVersion": {
           "type": "string",
+          "scope": "application",
           "default": "999.0.0",
           "description": "Advanced override for the client_version query parameter used only when discovering upstream models; independent of the Codex protocol version.",
           "tags": [
@@ -236,6 +238,7 @@
         },
         "codexModelProvider.credentialsSource": {
           "type": "string",
+          "scope": "application",
           "default": "auto",
           "enum": [
             "auto",
@@ -309,11 +312,13 @@
         },
         "codexModelProvider.webSearchExternalAccess": {
           "type": "boolean",
+          "scope": "application",
           "default": true,
           "description": "Allow hosted Web Search to fetch live internet content. Disable this to use only cached or indexed content."
         },
         "codexModelProvider.webSearchContextSize": {
           "type": "string",
+          "scope": "application",
           "default": "default",
           "enum": [
             "default",
@@ -331,6 +336,7 @@
         },
         "codexModelProvider.webSearchAllowedDomains": {
           "type": "array",
+          "scope": "application",
           "default": [],
           "items": {
             "type": "string",
@@ -364,6 +370,7 @@
         },
         "codexModelProvider.protocolProfile": {
           "type": "string",
+          "scope": "application",
           "default": "auto",
           "enum": [
             "auto",
@@ -384,6 +391,7 @@
         },
         "codexModelProvider.requestIdentityProfile": {
           "type": "string",
+          "scope": "application",
           "default": "extension",
           "enum": [
             "extension",
@@ -401,6 +409,7 @@
         },
         "codexModelProvider.customRequestIdentity": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "properties": {
             "originator": {
@@ -429,6 +438,7 @@
         },
         "codexModelProvider.headerOverrides": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "additionalProperties": {
             "type": "string"
@@ -440,6 +450,7 @@
         },
         "codexModelProvider.clientMetadataOverrides": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "additionalProperties": {
             "type": "string",
@@ -452,6 +463,7 @@
         },
         "codexModelProvider.turnMetadataOverrides": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "description": "Extra fields merged into the canonical x-codex-turn-metadata snapshot. Codex-owned identity and tool fields require unsafe overrides.",
           "tags": [
@@ -460,6 +472,7 @@
         },
         "codexModelProvider.omitGeneratedHeaders": {
           "type": "array",
+          "scope": "application",
           "default": [],
           "items": {
             "type": "string"
@@ -472,6 +485,7 @@
         },
         "codexModelProvider.allowUnsafeProtocolOverrides": {
           "type": "boolean",
+          "scope": "application",
           "default": false,
           "description": "Allow advanced overrides of generated Codex identity fields. Credentials, WebSocket security headers, transport invariants, and Turn State remain protected.",
           "tags": [
@@ -573,12 +587,14 @@
         },
         "codexModelProvider.instructions": {
           "type": "string",
+          "scope": "application",
           "default": "You are a helpful coding assistant integrated with VS Code.",
           "description": "Top-level Responses API instructions. Sent with every request.",
           "editPresentation": "multilineText"
         },
         "codexModelProvider.defaultServiceTier": {
           "type": "string",
+          "scope": "application",
           "default": "auto",
           "enum": [
             "auto",

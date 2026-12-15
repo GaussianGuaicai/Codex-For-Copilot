@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import type { ResponsesInputMessage } from '../convertMessages';
 import { getProviderConfig, type ProviderConfig } from '../config';
-import { getApiCredentials, type ApiCredentials } from '../secrets';
+import { getApiCredentials, missingCredentialsMessage, type ApiCredentials } from '../secrets';
 import type { CodexAuthManager } from '../auth/codexAuthManager';
 import { getCodexCompatibilityProfile, type CodexRequestIdentity } from '../codexProtocol';
 import { resolveRequestIdentity } from '../codexRequestIdentity';
@@ -52,7 +52,7 @@ export async function executeWebSearch(
   const config = getProviderConfig();
   const credentials = await getApiCredentials(dependencies.context, dependencies.authManager);
   if (!credentials) {
-    throw new Error('Codex credentials are missing. Run "Codex for Copilot: Import Codex auth.json".');
+    throw new Error(missingCredentialsMessage(config.baseURL, config.credentialsSource));
   }
 
   const compatibilityProfile = getCodexCompatibilityProfile(config.baseURL, credentials, config.protocol.profile);
@@ -75,6 +75,7 @@ export async function executeWebSearch(
   await streamResponseText({
     baseURL: config.baseURL,
     apiKey: credentials.apiKey,
+    credentialKind: credentials.kind,
     headers: credentials.headers,
     authManager: credentials.authManager,
     accountKey: credentials.accountKey,

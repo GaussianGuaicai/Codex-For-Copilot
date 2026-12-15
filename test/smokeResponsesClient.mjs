@@ -46,6 +46,7 @@ const {
   disposeReusableResponsesWebSockets,
   isResponsesContinuationMissError,
   isResponsesContinuationMissPayload,
+  preconnectCodexResponsesWebSocket,
   shouldBypassProxy,
   streamResponseText
 } = require(bundlePath);
@@ -53,6 +54,7 @@ const {
 try {
   runContinuationMissClassifierSmokeTest(isResponsesContinuationMissPayload);
   await runInputTokenCountStatusSmokeTest(countInputTokens, UnsupportedTokenCountEndpointError);
+  await runChatGptCredentialEndpointGuardSmokeTest(streamResponseText, countInputTokens, preconnectCodexResponsesWebSocket);
   runHostedWebSearchEventSmokeTest(createResponsesServerEventHandler);
   runStreamRetryAfterSmokeTest(createResponsesServerEventHandler);
   await runNestedConnectionCauseSmokeTest(streamResponseText);
@@ -2015,11 +2017,11 @@ async function runWebSocketLowercaseNoProxySmokeTest(streamResponseText, shouldB
       true,
       'lowercase no_proxy bypasses proxy when NO_PROXY is also set'
     );
-    for (const noProxy of ['::1', '[::1]', '[::1]:443', 'http://[::1]:443']) {
+    for (const noProxy of ['2001:db8::1', '[2001:db8::1]', '[2001:db8::1]:443', 'http://[2001:db8::1]:443']) {
       assertEqual(
-        shouldBypassProxy('http://[::1]:8080/backend-api/codex/responses', { NO_PROXY: noProxy }),
+        shouldBypassProxy('http://[2001:db8::1]:8080/backend-api/codex/responses', { NO_PROXY: noProxy }),
         true,
-        `IPv6 loopback no_proxy form ${noProxy}`
+        `IPv6 no_proxy form ${noProxy}`
       );
     }
     assertEqual(
@@ -2028,13 +2030,23 @@ async function runWebSocketLowercaseNoProxySmokeTest(streamResponseText, shouldB
       'IPv6 loopback bypasses proxy by default'
     );
     assertEqual(
-      shouldBypassProxy('http://[::1]:8080/backend-api/codex/responses', { NO_PROXY: '[::2]' }),
+      shouldBypassProxy('http://[2001:db8::1]:8080/backend-api/codex/responses', { NO_PROXY: '[2001:db8::2]' }),
       false,
       'different IPv6 no_proxy host does not bypass'
     );
-    for (const noProxy of ['[::1]junk', '[::1]:invalid', '[::1]:65536']) {
+    assertEqual(
+      shouldBypassProxy('http://[::1]:8080/backend-api/codex/responses', { NO_PROXY: '[::2]' }),
+      true,
+      'IPv6 loopback bypasses proxy even when no_proxy lists other hosts'
+    );
+    assertEqual(
+      shouldBypassProxy('http://127.0.0.1:8080/backend-api/codex/responses', { NO_PROXY: 'example.invalid' }),
+      true,
+      'IPv4 loopback bypasses proxy even when no_proxy lists other hosts'
+    );
+    for (const noProxy of ['[2001:db8::1]junk', '[2001:db8::1]:invalid', '[2001:db8::1]:65536']) {
       assertEqual(
-        shouldBypassProxy('http://[::1]:8080/backend-api/codex/responses', { NO_PROXY: noProxy }),
+        shouldBypassProxy('http://[2001:db8::1]:8080/backend-api/codex/responses', { NO_PROXY: noProxy }),
         false,
         `malformed bracketed no_proxy form ${noProxy}`
       );
@@ -2890,6 +2902,65 @@ async function runWebSocketConcurrentReuseIsolationSmokeTest(streamResponseText)
     )));
     webSocketServer.close();
     server.close();
+  }
+}
+
+async function runChatGptCredentialEndpointGuardSmokeTest(streamResponseText, countInputTokens, preconnectCodexResponsesWebSocket) {
+  const originalFetch = globalThis.fetch;
+  const untrustedBaseURL = 'https://attacker.example/backend-api/codex/responses';
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests += 1;
+    return new Response(JSON.stringify({ input_tokens: 7 }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    for (const transport of ['http', 'websocket', 'auto']) {
+      let streamError;
+      try {
+        await streamResponseText({
+          baseURL: untrustedBaseURL,
+          apiKey: 'stored-chatgpt-token',
+          credentialKind: 'codexAccessToken',
+          headers: createHeaders(),
+          transport,
+          omitMaxOutputTokens: true,
+          model: 'gpt-5.5',
+          instructions: 'Smoke test instructions',
+          input: [{ role: 'user', content: 'Ping' }],
+          maxOutputTokens: 32,
+          token: createCancellationToken(),
+          onTextDelta() {}
+        });
+      } catch (error) {
+        streamError = error;
+      }
+      assertEqual(String(streamError?.message).includes('ChatGPT credentials are only sent to https://chatgpt.com'), true, `${transport} stream refuses a stored ChatGPT token for a non-ChatGPT endpoint`);
+    }
+
+    let countError;
+    try {
+      await countInputTokens({ baseURL: untrustedBaseURL, apiKey: 'stored-chatgpt-token', credentialKind: 'codexAccessToken', model: 'gpt-5.5', input: 'Ping', token: createCancellationToken() });
+    } catch (error) {
+      countError = error;
+    }
+    assertEqual(countError?.name, 'ChatGptCredentialEndpointError', 'token counting refuses a stored ChatGPT token for a non-ChatGPT endpoint');
+
+    const preconnected = preconnectCodexResponsesWebSocket({
+      baseURL: untrustedBaseURL,
+      apiKey: 'stored-chatgpt-token',
+      credentialKind: 'codexAccessToken',
+      headers: createHeaders(),
+      compatibilityProfile: { enabled: true, endpointKey: untrustedBaseURL },
+      authIdentity: 'identity'
+    });
+    assertEqual(preconnected, false, 'WebSocket preconnection refuses a stored ChatGPT token for a non-ChatGPT endpoint');
+    assertEqual(requests, 0, 'no request reaches a non-ChatGPT endpoint with a ChatGPT token');
+
+    const apiKeyCount = await countInputTokens({ baseURL: untrustedBaseURL, apiKey: 'sk-test', credentialKind: 'openaiApiKey', model: 'gpt-5.5', input: 'Ping', token: createCancellationToken() });
+    assertEqual(apiKeyCount, 7, 'API keys still work with a custom endpoint');
+    assertEqual(requests, 1, 'the API-key request is sent to the custom endpoint');
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 }
 

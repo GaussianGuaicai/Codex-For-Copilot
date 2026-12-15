@@ -141,7 +141,11 @@ sending a stable per-thread prompt cache key with
 because not every third-party endpoint accepts `prompt_cache_key`; the official
 ChatGPT Codex compatibility profile continues to send its cache key normally.
 
-For a proxy-required network, set VS Code's `http.proxy` setting or the Extension Host's `HTTPS_PROXY`/`HTTP_PROXY` environment variable. The provider applies that proxy consistently to model discovery, account usage, HTTP Responses requests, token counting, and WebSocket requests; `NO_PROXY` remains honored.
+For a proxy-required network, set VS Code's `http.proxy` setting or the Extension Host's `HTTPS_PROXY`/`HTTP_PROXY` environment variable. The provider applies that proxy consistently to model discovery, account usage, HTTP Responses requests, token counting, and WebSocket requests; `NO_PROXY` remains honored. Loopback addresses (`localhost`, `127.0.0.1`, `::1`) never go through the proxy.
+
+Settings that decide where requests go, how the client identifies itself, or what requests send and cost (backend URL, credential source, `client_version`, protocol and request-identity profiles, header or metadata overrides, instructions, service tier, and Web Search live access, allowed domains, and context size) are read only from your User settings. Workspace, folder, remote-machine, and Dev Container settings cannot change them, so an opened repository cannot redirect your requests, add to their instructions, or make them use more of your plan. Remote windows use your local User settings.
+
+ChatGPT credentials are only sent to `https://chatgpt.com`, or to a loopback address for local testing. If the backend URL points anywhere else, including `chat.openai.com`, the extension withholds ChatGPT credentials and uses an API key saved with **Codex: Set API Key** instead.
 
 ## Develop locally
 

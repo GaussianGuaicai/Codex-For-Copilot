@@ -6,6 +6,7 @@ import type { CodexAuthManager } from './auth/codexAuthManager';
 
 export const API_KEY_SECRET = 'codexModelProvider.apiKey';
 export const DEFAULT_USER_AGENT = 'local.codex-for-copilot Codex for Copilot';
+export const DEFAULT_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex/responses';
 
 export interface ApiCredentials {
   apiKey: string;
@@ -23,22 +24,106 @@ export async function getApiKey(context: vscode.ExtensionContext, authManager?: 
 }
 
 export async function getApiCredentials(context: vscode.ExtensionContext, authManager?: CodexAuthManager): Promise<ApiCredentials | undefined> {
-  const credentialSource = vscode.workspace.getConfiguration('codexModelProvider').get<'auto' | 'codexAuth' | 'secretStorage'>('credentialsSource', 'auto');
+  const config = vscode.workspace.getConfiguration('codexModelProvider');
+  const credentialSource = config.get<CredentialSource>('credentialsSource', 'auto');
+  // ChatGPT tokens are never offered for an endpoint they must not reach; API keys are unaffected.
+  const allowChatGptTokens = isChatGptCredentialEndpoint(config.get<unknown>('baseURL', DEFAULT_CODEX_BASE_URL));
 
   if (credentialSource === 'secretStorage') {
     return readSecretStorageCredentials(context);
   }
 
   if (credentialSource === 'codexAuth') {
-    return readCodexAuthCredentials(authManager);
+    return readCodexAuthCredentials(authManager, allowChatGptTokens);
   }
 
-  const codexCredentials = await readCodexAuthCredentials(authManager);
+  const codexCredentials = await readCodexAuthCredentials(authManager, allowChatGptTokens);
   if (codexCredentials) {
     return codexCredentials;
   }
 
   return readSecretStorageCredentials(context);
+}
+
+export type CredentialSource = 'auto' | 'codexAuth' | 'secretStorage';
+
+/**
+ * ChatGPT account tokens are bearer credentials for the user's ChatGPT plan.
+ * They may only be sent to the official ChatGPT host over HTTPS, or to a
+ * loopback address (local mocks and tooling never leave this machine).
+ */
+const CHATGPT_CREDENTIAL_HOSTS = new Set(['chatgpt.com']);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+export class ChatGptCredentialEndpointError extends Error {
+  constructor(readonly endpoint: string) {
+    super(chatGptCredentialEndpointMessage(endpoint));
+    this.name = 'ChatGptCredentialEndpointError';
+  }
+}
+
+/** Accepts any value (settings may hold non-strings) and fails closed. */
+export function isChatGptCredentialEndpoint(endpoint: unknown): boolean {
+  const url = parseEndpoint(endpoint);
+  if (!url || url.username || url.password) {
+    return false;
+  }
+  const hostname = url.hostname.toLowerCase();
+  if (LOOPBACK_HOSTS.has(hostname)) {
+    return ['https:', 'http:', 'wss:', 'ws:'].includes(url.protocol);
+  }
+  return (url.protocol === 'https:' || url.protocol === 'wss:')
+    && CHATGPT_CREDENTIAL_HOSTS.has(hostname)
+    && (url.port === '' || url.port === '443');
+}
+
+/** Throws before a ChatGPT token can be attached to a request for a disallowed endpoint. */
+export function assertChatGptCredentialEndpoint(endpoint: unknown): void {
+  if (!isChatGptCredentialEndpoint(endpoint)) {
+    throw new ChatGptCredentialEndpointError(describeEndpoint(endpoint));
+  }
+}
+
+/** Message for a request that found no usable credentials for the configured endpoint and source. */
+export function missingCredentialsMessage(baseURL: unknown, credentialSource: CredentialSource = 'auto'): string {
+  if (credentialSource === 'secretStorage') {
+    return 'No API key is saved. Run "Codex: Set API Key", or change codexModelProvider.credentialsSource.';
+  }
+  return isChatGptCredentialEndpoint(baseURL)
+    ? 'Codex credentials are missing. Run "Codex for Copilot: Sign in with ChatGPT".'
+    : chatGptCredentialEndpointMessage(describeEndpoint(baseURL), apiKeyAdviceFor(credentialSource));
+}
+
+/** The codexAuth source never reads a key saved with "Codex: Set API Key", so saving one alone cannot help. */
+function apiKeyAdviceFor(credentialSource: CredentialSource): string {
+  return credentialSource === 'codexAuth'
+    ? 'set codexModelProvider.credentialsSource to "auto" and save an API key with "Codex: Set API Key"'
+    : 'save an API key with "Codex: Set API Key"';
+}
+
+function chatGptCredentialEndpointMessage(endpoint: string, apiKeyAdvice = apiKeyAdviceFor('auto')): string {
+  return `ChatGPT credentials are only sent to https://chatgpt.com (or a local loopback test server), but codexModelProvider.baseURL points to ${endpoint}. `
+    + `Restore the default backend URL, use the http.proxy setting for network proxies, or ${apiKeyAdvice} for a custom endpoint.`;
+}
+
+function parseEndpoint(endpoint: unknown): URL | undefined {
+  try {
+    const raw = endpoint instanceof URL
+      ? endpoint.href
+      : typeof endpoint === 'string'
+        ? endpoint
+        : typeof (endpoint as { url?: unknown } | null)?.url === 'string'
+          ? (endpoint as { url: string }).url
+          : undefined;
+    return raw === undefined ? undefined : new URL(raw.trim());
+  } catch {
+    return undefined;
+  }
+}
+
+function describeEndpoint(endpoint: unknown): string {
+  const url = parseEndpoint(endpoint);
+  return url ? `${url.protocol}//${url.host}` : 'an invalid URL';
 }
 
 export async function setApiKey(context: vscode.ExtensionContext, apiKey: string): Promise<void> {
@@ -49,8 +134,8 @@ export async function clearApiKey(context: vscode.ExtensionContext): Promise<voi
   await context.secrets.delete(API_KEY_SECRET);
 }
 
-async function readCodexAuthCredentials(authManager?: CodexAuthManager): Promise<ApiCredentials | undefined> {
-  if (authManager) {
+async function readCodexAuthCredentials(authManager: CodexAuthManager | undefined, allowChatGptTokens: boolean): Promise<ApiCredentials | undefined> {
+  if (authManager && allowChatGptTokens) {
     try {
       const snapshot = await authManager.getCredentialSnapshot();
       const headers: Record<string, string> = { 'User-Agent': DEFAULT_USER_AGENT };
@@ -82,7 +167,7 @@ async function readCodexAuthCredentials(authManager?: CodexAuthManager): Promise
       };
     };
 
-    if (typeof auth.tokens?.access_token === 'string' && auth.tokens.access_token.trim()) {
+    if (allowChatGptTokens && typeof auth.tokens?.access_token === 'string' && auth.tokens.access_token.trim()) {
       const headers: Record<string, string> = { 'User-Agent': DEFAULT_USER_AGENT };
       if (typeof auth.tokens.account_id === 'string' && auth.tokens.account_id.trim()) {
         headers['ChatGPT-Account-ID'] = auth.tokens.account_id.trim();

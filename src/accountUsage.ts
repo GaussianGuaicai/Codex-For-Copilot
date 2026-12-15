@@ -1,5 +1,5 @@
 import { normalizeBaseURL } from './responsesClient';
-import type { ApiCredentials } from './secrets';
+import { assertChatGptCredentialEndpoint, type ApiCredentials } from './secrets';
 import { codexFetch } from './auth/codexAuthRequest';
 import { applyClientIdentityHeaders } from './codexProtocol';
 import type { ResolvedRequestIdentity } from './codexRequestIdentity';
@@ -64,6 +64,8 @@ export async function fetchCodexAccountUsage(options: {
 
   const errors: string[] = [];
   for (const usageURL of getCodexAccountUsageURLs(options.baseURL)) {
+    // Usage requests always carry a ChatGPT token, including the stored-token path below.
+    assertChatGptCredentialEndpoint(usageURL);
     const headers = {
       Accept: 'application/json',
       ...options.credentials.headers

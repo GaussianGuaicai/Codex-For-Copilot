@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import type { ProviderConfig } from './config';
-import type { ApiCredentials } from './secrets';
+import { assertChatGptCredentialEndpoint, type ApiCredentials } from './secrets';
 import { normalizeBaseURL } from './responsesClient';
 import { codexFetch } from './auth/codexAuthRequest';
 import { applyClientIdentityHeaders } from './codexProtocol';
@@ -128,6 +128,9 @@ export async function fetchAvailableModels(
 ): Promise<UpstreamModel[]> {
   const modelsURL = new URL(`${normalizeBaseURL(config.baseURL)}/models`);
   modelsURL.searchParams.set('client_version', config.clientVersion);
+  if (credentials.kind === 'codexAccessToken') {
+    assertChatGptCredentialEndpoint(modelsURL);
+  }
 
   const headers = { ...credentials.headers };
   if (clientIdentity) {
