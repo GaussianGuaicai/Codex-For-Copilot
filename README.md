@@ -50,6 +50,8 @@ The extension stores signed-in ChatGPT credentials in VS Code SecretStorage and 
 
 The extension does not use the ChatGPT tokens the Codex CLI keeps in `~/.codex/auth.json`. It only reads an `OPENAI_API_KEY` from that file, as an API key. Earlier versions could import that file; accounts imported that way are removed on update, without signing the Codex CLI out, and you are asked to sign in with ChatGPT instead.
 
+ChatGPT sign-in uses your own ChatGPT account; see [Your account and OpenAI's terms](#your-account-and-openais-terms).
+
 ### 3. Select Codex
 
 Open VS Code Chat, choose **Codex** from the model picker, and start chatting or using Agent mode.
@@ -174,6 +176,16 @@ In Remote-SSH, Dev Containers, WSL, and Codespaces, the extension prefers the re
 VS Code SecretStorage credentials remain available. An `OPENAI_API_KEY` in `~/.codex/auth.json` is read on the host running the extension. Browser sign-in uses VS Code port forwarding when the extension runs remotely and offers Device Code sign-in if the required callback cannot be reached.
 
 This preference remains remote after [VS Code fixes the routing bug](https://github.com/microsoft/vscode/issues/326554); it does not automatically switch back to the local host.
+
+## Your account and OpenAI's terms
+
+When you sign in with ChatGPT, requests use your own ChatGPT account and count toward its plan's usage limits or workspace Credits. With an API key, requests are billed to that key's OpenAI API account instead.
+
+Your use remains subject to the [OpenAI terms and policies](https://openai.com/policies/) that apply to you, such as the [Terms of Use](https://openai.com/policies/row-terms-of-use/) ([EEA, Switzerland, and UK](https://openai.com/policies/terms-of-use/)) and the [Usage Policies](https://openai.com/policies/usage-policies/). OpenAI can restrict, suspend, or close accounts that breach them. Use only accounts that belong to you, don't share your credentials or act on behalf of other people, and don't switch between accounts to get around usage limits.
+
+## Trademarks
+
+Codex For Copilot is an independent open-source project. It is not affiliated with, endorsed by, or sponsored by OpenAI, GitHub, or Microsoft. "OpenAI", "ChatGPT", and "Codex" are trademarks of OpenAI. "GitHub" and "GitHub Copilot" are trademarks of GitHub, Inc.
 
 ## License
 
