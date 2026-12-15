@@ -7,6 +7,11 @@ import { build } from 'esbuild';
 import { WebSocketServer } from 'ws';
 import { resolveTestTempDirectory } from './testTempDirectory.mjs';
 
+// Keep inherited system proxies from bypassing the tests' fetch mocks.
+for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+  delete process.env[key];
+}
+
 const tempDir = await mkdtemp(join(resolveTestTempDirectory(), 'codex-for-copilot-provider-'));
 const bundlePath = join(tempDir, 'responsesClient.cjs');
 const moduleLoad = Module._load;
@@ -67,6 +72,8 @@ try {
   await runFunctionCallArgumentsDoneSmokeTest(streamResponseText);
   await runAutoFallbackSmokeTest(streamResponseText);
   await runManagedAutoFallbackVisibilitySmokeTest(streamResponseText);
+  await runConcurrentCooldownRecoverySmokeTest(streamResponseText);
+  await runCrossThreadCooldownRecoverySmokeTest(streamResponseText);
   await runAutoModelNotFoundDoesNotFallbackSmokeTest(streamResponseText);
   await runWebSocketTransportSmokeTest(streamResponseText);
   await runWebSocketStreamRateLimitRetrySmokeTest(streamResponseText);
@@ -1664,6 +1671,152 @@ async function runManagedAutoFallbackVisibilitySmokeTest(streamResponseText) {
     assertEqual(fallbackEvents.length, 1, 'only pre-visible managed failure reports fallback');
   } finally {
     webSocketServer.close();
+    server.close();
+  }
+}
+
+async function runConcurrentCooldownRecoverySmokeTest(streamResponseText) {
+  let httpCount = 0;
+  let upgradeCount = 0;
+  let frameCount = 0;
+  let firstFrameResolve;
+  let bothStartedResolve;
+  const firstFrame = new Promise((resolve) => { firstFrameResolve = resolve; });
+  const bothStarted = new Promise((resolve) => { bothStartedResolve = resolve; });
+  const server = createServer(async (request, response) => {
+    httpCount++;
+    for await (const _chunk of request) {}
+    writeSseResponse(response, ['fallback']);
+  });
+  const wsServer = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (request, socket, head) => {
+    upgradeCount++;
+    wsServer.handleUpgrade(request, socket, head, (ws) => wsServer.emit('connection', ws));
+  });
+  let recoverySocket;
+  wsServer.on('connection', (ws) => {
+    if (upgradeCount === 1) {
+      ws.once('message', () => ws.close(1011, 'WebSocket connection closed before output'));
+      return;
+    }
+    recoverySocket = ws;
+    ws.on('message', () => {
+      frameCount++;
+      if (frameCount === 1) {
+        firstFrameResolve();
+      } else {
+        ws.send(JSON.stringify({ type: 'response.completed', response: { id: 'resp_second', status: 'completed' } }));
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const originalNow = Date.now;
+  const started = originalNow();
+  try {
+    const baseURL = `http://127.0.0.1:${server.address().port}/backend-api/codex/responses`;
+    let requestStarts = 0;
+    const options = {
+      baseURL, apiKey: 'test-api-key', headers: createHeaders(), transport: 'auto',
+      compatibilityProfile: { enabled: true, endpointKey: baseURL }, authIdentity: 'test-concurrent',
+      identity: { installationId: 'installation', sessionId: 'cooldown-concurrent', threadId: 'thread', turnId: 'turn', windowId: 'window' },
+      extensionVersion: '1.2.3', websocketPrewarm: 'disabled', requestCompression: 'disabled',
+      omitMaxOutputTokens: true, model: 'gpt-5.5', instructions: 'test',
+      input: [{ role: 'user', content: 'Ping' }], maxOutputTokens: 32,
+      token: createCancellationToken(), onTextDelta() {},
+      onWebSocketSession() { if (++requestStarts === 2) bothStartedResolve(); }
+    };
+    Date.now = () => started;
+    await streamResponseText(options);
+    assertEqual(httpCount, 1, 'initial connection failure uses HTTP');
+    Date.now = () => started + 30_000;
+    await Promise.all([streamResponseText(options), streamResponseText(options)]);
+    assertEqual(upgradeCount, 1, 'concurrent cooldown requests do not retry websocket');
+    assertEqual(httpCount, 3, 'cooldown requests use HTTP');
+    Date.now = () => started + 60_001;
+    requestStarts = 0;
+    const requests = [streamResponseText(options), streamResponseText(options)];
+    await Promise.all([bothStarted, firstFrame]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assertEqual(upgradeCount, 2, 'same-thread recovery uses one connection');
+    assertEqual(frameCount, 1, 'second response waits while first is active');
+    recoverySocket.send(JSON.stringify({ type: 'response.completed', response: { id: 'resp_first', status: 'completed' } }));
+    await Promise.all(requests);
+    assertEqual(frameCount, 2, 'both concurrent requests complete');
+    assertEqual(httpCount, 3, 'recovered requests do not fall back');
+  } finally {
+    Date.now = originalNow;
+    disposeReusableResponsesWebSockets();
+    for (const ws of wsServer.clients) ws.terminate();
+    wsServer.close();
+    server.close();
+  }
+}
+
+async function runCrossThreadCooldownRecoverySmokeTest(streamResponseText) {
+  let httpCount = 0;
+  let upgrades = 0;
+  const pending = new Map();
+  const server = createServer(async (request, response) => {
+    httpCount++;
+    for await (const _chunk of request) {}
+    writeSseResponse(response, ['fallback']);
+  });
+  const wsServer = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (request, socket, head) => {
+    upgrades++;
+    wsServer.handleUpgrade(request, socket, head, (ws) => wsServer.emit('connection', ws, request));
+  });
+  wsServer.on('connection', (ws, request) => {
+    ws.once('message', () => {
+      const thread = request.headers['thread-id'];
+      if (thread === 'seed') {
+        ws.close(1011, 'WebSocket connection closed before output');
+        return;
+      }
+      pending.set(thread, ws);
+      if (pending.size === 2) {
+        pending.get('bad').close(1011, 'WebSocket connection closed before output');
+        pending.get('good').send(JSON.stringify({ type: 'response.output_text.delta', delta: 'good' }));
+        pending.get('good').send(JSON.stringify({ type: 'response.completed', response: { id: 'resp_good', status: 'completed' } }));
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const originalNow = Date.now;
+  const started = originalNow();
+  try {
+    const baseURL = `http://127.0.0.1:${server.address().port}/backend-api/codex/responses`;
+    const options = (threadId, onTextDelta) => ({
+      baseURL, apiKey: 'test-api-key', headers: createHeaders(), transport: 'auto',
+      compatibilityProfile: { enabled: true, endpointKey: baseURL }, authIdentity: 'cross-thread-test',
+      identity: { installationId: 'installation', sessionId: 'cross-thread', threadId, turnId: 'turn', windowId: 'window' },
+      extensionVersion: '1.2.3', websocketPrewarm: 'disabled', requestCompression: 'disabled',
+      omitMaxOutputTokens: true, model: 'gpt-5.5', instructions: 'test',
+      input: [{ role: 'user', content: 'Ping' }], maxOutputTokens: 32,
+      token: createCancellationToken(), onTextDelta
+    });
+    Date.now = () => started;
+    await streamResponseText(options('seed', () => {}));
+    assertEqual(httpCount, 1, 'seed enters HTTP fallback');
+    Date.now = () => started + 60_001;
+    const good = [];
+    const bad = [];
+    await Promise.all([
+      streamResponseText(options('good', (text) => good.push(text))),
+      streamResponseText(options('bad', (text) => bad.push(text)))
+    ]);
+    assertEqual(upgrades, 3, 'different threads concurrently open separate recovery sockets');
+    assertEqual(good.join(''), 'good', 'successful thread is not cancelled by another thread failure');
+    assertEqual(bad.join(''), 'fallback', 'failed recovery falls back once');
+    assertEqual(httpCount, 2, 'only failed attempts use HTTP');
+    await streamResponseText(options('later', () => {}));
+    assertEqual(upgrades, 3, 'failed recovery restores session cooldown');
+    assertEqual(httpCount, 3, 'later request uses cooldown HTTP');
+  } finally {
+    Date.now = originalNow;
+    disposeReusableResponsesWebSockets();
+    for (const ws of wsServer.clients) ws.terminate();
+    wsServer.close();
     server.close();
   }
 }

@@ -8,6 +8,11 @@ import { build } from 'esbuild';
 import WebSocket, * as webSocketModule from 'ws';
 import { resolveTestTempDirectory } from './testTempDirectory.mjs';
 
+// Explicit proxy cases configure their own environment within this process.
+for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+  delete process.env[key];
+}
+
 const tempDir = await mkdtemp(join(resolveTestTempDirectory(), 'codex-for-copilot-provider-fallback-'));
 const bundlePath = join(tempDir, 'provider.cjs');
 const modelsBundlePath = join(tempDir, 'models.cjs');
@@ -40,6 +45,7 @@ const configValues = {
   baseURL: '',
   clientVersion: '0.0.0',
   credentialsSource: 'secretStorage',
+  experimentalStatefulMarkers: true,
   transport: 'http',
   model: 'gpt-5.5',
   contextWindowMode: 'auto',
@@ -233,6 +239,7 @@ try {
     await runInterleavedResponsePresentationSmokeTest();
     await runProviderStreamRateLimitIsolationSmokeTest();
     await runProviderAccountKeyPinningSmokeTest();
+    await runRestartWithFullHistorySmokeTest();
     await runStatefulMarkerRoundTripSmokeTest();
     await runNonLeadingStatefulMarkerHistoryReuseSmokeTest();
     await runStatefulMarkerContinuationRecoverySmokeTest();
@@ -1741,6 +1748,53 @@ async function runInterleavedResponsePresentationSmokeTest() {
       }
     }
   } finally {
+    await closeServer(server);
+  }
+}
+
+async function runRestartWithFullHistorySmokeTest() {
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    if (request.method === 'GET' && request.url?.startsWith('/backend-api/codex/models')) {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ models: [createMockModel('gpt-5.6-sol', 'GPT-5.6-Sol')] }));
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    writeSseResponseWithOutputItem(response, 'reply', `resp_restart_${requests.length}`, `msg_restart_${requests.length}`);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const previousSetting = configValues.experimentalStatefulMarkers;
+  delete configValues.experimentalStatefulMarkers;
+  configValues.baseURL = `http://127.0.0.1:${server.address().port}/backend-api/codex/responses`;
+  configValues.transport = 'http';
+  const createRestartProvider = () => new CodexModelProvider(
+    { secrets: { async get() { return 'test-api-key'; } }, subscriptions: [] },
+    createOutputChannel(), undefined, undefined, undefined, undefined
+  );
+  try {
+    const token = createCancellationToken();
+    const first = createRestartProvider();
+    const model = (await first.provideLanguageModelChatInformation({ silent: true }, token))
+      .find((item) => item.id === 'codex::gpt-5.6-sol');
+    if (!model) throw new Error('Expected model for restart coverage.');
+    const initial = { role: vscodeMock.LanguageModelChatMessageRole.User, content: [new vscodeMock.LanguageModelTextPart('initial')] };
+    const parts = [];
+    await first.provideLanguageModelChatResponse(model, [initial], {}, { report(part) { parts.push(part); } }, token);
+    assertEqual(getStatefulMarkers(parts).length, 0, 'default mode emits no caller-side stateful marker');
+    const restarted = createRestartProvider();
+    const history = [initial,
+      { role: vscodeMock.LanguageModelChatMessageRole.Assistant, content: [new vscodeMock.LanguageModelTextPart('reply')] },
+      { role: vscodeMock.LanguageModelChatMessageRole.User, content: [new vscodeMock.LanguageModelTextPart('next')] }];
+    await restarted.provideLanguageModelChatResponse(model, history, {}, { report() {} }, token);
+    assertEqual(requests.length, 2, 'restarted provider processes the next request');
+    assertEqual('previous_response_id' in requests[1], false, 'restart uses no stale response ID');
+    assertEqual(requests[1].input.length, 3, 'restart receives the complete caller-provided history');
+    assertEqual(requests[1].store, false, 'restart preserves disabled server storage');
+  } finally {
+    configValues.experimentalStatefulMarkers = previousSetting;
     await closeServer(server);
   }
 }
@@ -6217,7 +6271,7 @@ async function assertLocalMarkerFailure(request, responseRequests, expectedReque
   } catch (error) {
     failureMessage = error instanceof Error ? error.message : String(error);
   }
-  assertEqual(failureMessage, 'Stateful continuation marker could not be resolved locally.', `${label} uses the fixed local error`);
+  assertEqual(failureMessage, 'Stateful continuation marker could not be resolved locally. Start a new chat and provide the necessary context; the original session can be kept for reference.', `${label} uses the fixed local error`);
   assertEqual(responseRequests.length, expectedRequestCount, `${label} sends zero backend requests`);
 }
 

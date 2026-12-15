@@ -127,6 +127,14 @@ Most users can keep the defaults. Advanced settings are available under **Settin
 - request compression and WebSocket prewarming
 - Web Search access, context, domains, and status detail
 
+Stateful continuation markers are disabled by default so callers can retain full
+conversation history across extension-host restarts. The experimental setting
+`codexModelProvider.experimentalStatefulMarkers` opts into delta-only caller
+requests; those sessions may require a new chat after a restart or window change.
+An existing marker-only session cannot be safely reconstructed if its local
+snapshot is no longer available. Starting a new chat preserves the old chat for
+reference. This setting does not change the backend `store: false` policy.
+
 For custom Responses-compatible API endpoints such as CLIProxyAPI, you can opt in to
 sending a stable per-thread prompt cache key with
 `"codexModelProvider.enablePromptCacheKey": true`. It is disabled by default

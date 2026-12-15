@@ -67,8 +67,8 @@ export class CodexWebSocketSession {
   private prewarmContinuation?: CodexContinuationSnapshot;
   private lastResponseWasPrewarm = false;
   private activeHandshakeListener?: CodexWebSocketStreamOptions['onHandshake'];
-  private idlePreconnectionErrorListener?: (error: Error) => void;
   private idlePreconnectionObserver?: CodexWebSocketPreconnectionObserver;
+  private responseActive = false;
   private handshakeConnectedAt?: number;
   private used = false;
   private closed = false;
@@ -77,6 +77,14 @@ export class CodexWebSocketSession {
 
   constructor(client: OpenAI, options: ResponsesWSClientOptions) {
     this.socket = new ResponsesWS(client, options);
+    // SDK stream listeners exist only during a response. Idle server errors must
+    // invalidate the socket without interfering with active stream errors.
+    this.socket.on('error', (error) => {
+      if (!this.responseActive) {
+        this.idlePreconnectionObserver?.onError?.(error);
+        this.close(1000, 'idle socket error');
+      }
+    });
     this.attachUpgradeAdapter();
   }
 
@@ -103,18 +111,9 @@ export class CodexWebSocketSession {
 
   protectIdlePreconnection(observer?: CodexWebSocketPreconnectionObserver): void {
     this.idlePreconnectionObserver = observer;
-    if (this.idlePreconnectionErrorListener) {
-      if (this.handshake) {
-        observer?.onConnected?.(this.handshake);
-      }
-      return;
+    if (this.handshake) {
+      observer?.onConnected?.(this.handshake);
     }
-
-    this.idlePreconnectionErrorListener = (error) => {
-      this.idlePreconnectionObserver?.onError?.(error);
-      this.close(1000, 'preconnect failed');
-    };
-    this.socket.on('error', this.idlePreconnectionErrorListener);
   }
 
   close(code = 1000, reason = 'OK'): void {
@@ -173,7 +172,8 @@ export class CodexWebSocketSession {
     let failureMessage: string | undefined;
     const abort = () => this.close(1000, 'cancelled');
     options.signal.addEventListener('abort', abort, { once: true });
-    this.releaseIdlePreconnectionGuard();
+    this.responseActive = true;
+    this.idlePreconnectionObserver = undefined;
     const onHandshake = options.onHandshake;
     this.activeHandshakeListener = onHandshake;
     if (onHandshake && this.handshake && this.handshakeConnectedAt !== undefined) {
@@ -254,6 +254,7 @@ export class CodexWebSocketSession {
     } finally {
       this.activeHandshakeListener = undefined;
       options.signal.removeEventListener('abort', abort);
+      this.responseActive = false;
       await releaseIterator?.();
     }
   }
@@ -337,14 +338,6 @@ export class CodexWebSocketSession {
     });
   }
 
-  private releaseIdlePreconnectionGuard(): void {
-    if (!this.idlePreconnectionErrorListener) {
-      return;
-    }
-    this.socket.off('error', this.idlePreconnectionErrorListener);
-    this.idlePreconnectionErrorListener = undefined;
-    this.idlePreconnectionObserver = undefined;
-  }
 }
 
 async function nextWithTimeout<T>(

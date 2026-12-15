@@ -119,7 +119,7 @@ const MAX_TOOL_OUTPUT_CONTINUATION_CAPABILITIES = 64;
 const MAX_LOCAL_TOKEN_ESTIMATE_DIAGNOSTICS = 64;
 const TOKEN_COUNT_UNSUPPORTED_TTL_MS = 10 * 60_000;
 const MAX_TOKEN_COUNT_CAPABILITIES = 64;
-const STATEFUL_MARKER_LOCAL_ERROR = 'Stateful continuation marker could not be resolved locally.';
+const STATEFUL_MARKER_LOCAL_ERROR = 'Stateful continuation marker could not be resolved locally. Start a new chat and provide the necessary context; the original session can be kept for reference.';
 const TEXT_STREAM_MIN_REPORT_INTERVAL_MS = 80;
 const TEXT_STREAM_MAX_REPORT_INTERVAL_MS = 100;
 const TEXT_STREAM_TARGET_REPORT_CHARACTERS = 20;
@@ -290,6 +290,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
     options: vscode.PrepareLanguageModelChatModelOptions,
     token: vscode.CancellationToken
   ): Promise<vscode.LanguageModelChatInformation[]> {
+    const discoveryStartedAt = performance.now();
     const config = getProviderConfig();
     const credentials = await getApiCredentials(this.context, this.authManager);
 
@@ -297,6 +298,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
       silent: options.silent,
       baseURL: normalizeBaseURL(config.baseURL),
       clientVersion: config.clientVersion,
+      credentialResolutionMs: Math.round(performance.now() - discoveryStartedAt),
       hasCredentials: Boolean(credentials)
     });
 
@@ -323,6 +325,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
     const { models } = await this.getAvailableModelCatalog(config, credentials, token);
     this.scheduleWebSocketPreconnection(config, credentials, getCredentialIdentity(credentials));
     this.outputChannel.debug('provideLanguageModelChatInformation complete', {
+      durationMs: Math.round(performance.now() - discoveryStartedAt),
       modelCount: models.length,
       models: models.map((model) => ({
         id: model.info.id,
@@ -1225,9 +1228,12 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
             actualTransport,
             firstVisibleOutputLatencyMs: firstVisibleOutput?.latencyMs ?? null,
             firstVisibleOutputKind: firstVisibleOutput?.kind ?? null,
-            usage: response.usage ?? null,
-            previousResponseId: previousResponseId ?? null
+            inputTokens: response.usage?.input_tokens ?? null,
+            cachedTokens: response.usage?.input_tokens_details?.cached_tokens ?? null,
+            outputTokens: response.usage?.output_tokens ?? null,
+            continued: !!previousResponseId
           });
+          requestLogger.debug('response usage details', () => ({ usage: response.usage ?? null }));
           requestLogger.debug('response latency', {
             ...latency.snapshot(),
             transportConfigured: config.transport
@@ -1546,7 +1552,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
         continuationSnapshotMs,
         continuationStoreMs: Math.max(0, performance.now() - continuationStoreStartedAt)
       });
-      if (!token.isCancellationRequested && !this.responseBranchStore.isReuseDisabled(reuseEnvelope)) {
+      if (config.experimentalStatefulMarkers && !token.isCancellationRequested && !this.responseBranchStore.isReuseDisabled(reuseEnvelope)) {
         progress.report(createStatefulMarkerDataPart(statefulMarkerPayload));
       }
     } else if (finalResponseId) {
