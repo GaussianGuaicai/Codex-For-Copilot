@@ -1,5 +1,4 @@
 import * as vscode from 'vscode';
-import { parseCodexAuthJson } from './codexAuthJsonImporter';
 import { CodexAuthLock } from './codexAuthLock';
 import { getJwtExpiration, isJwtExpiringSoon } from './codexJwt';
 import { parseCodexAccountIdentity } from './codexAccountIdentity';
@@ -8,7 +7,7 @@ import { ACCESS_TOKEN_REFRESH_WINDOW_MS, PERIODIC_REFRESH_INTERVAL_MS } from './
 import { CodexOAuthClient, type OAuthTokens } from './codexOAuthClient';
 import { LoopbackUnavailableError, signInWithLoopback } from './codexLoopbackLogin';
 import { signInWithDeviceCode } from './codexDeviceCodeLogin';
-import { AuthRequiredError, type CodexAuthChangeEvent, type CodexAuthStatus, type CodexCredentialRecord, type CodexCredentialSnapshot, type CodexCredentialSource, type ExtensionOAuthCredentialRecord, type RefreshableCodexCredentialRecord, ReauthRequiredError, TokenRefreshError } from './codexAuthTypes';
+import { AuthRequiredError, type CodexAuthChangeEvent, type CodexAuthStatus, type CodexCredentialRecord, type CodexCredentialSnapshot, type CodexCredentialSource, type ExtensionOAuthCredentialRecord, ReauthRequiredError, TokenRefreshError } from './codexAuthTypes';
 import type { CodexLogger } from '../codexLogger';
 
 export interface CodexAccountSummary {
@@ -97,7 +96,7 @@ export class CodexAuthManager implements vscode.Disposable {
     const record = await this.store.getCredential(key);
     if (!record) return { authenticated: false };
     const snapshot = snapshotFor(record);
-    return { authenticated: true, accountKey: key, source: record.source, email: record.email, accountId: snapshot.accountId, accessTokenExpiresAt: snapshot.expiresAt, lastRefresh: isRefreshableCredential(record) ? record.lastRefreshAt : record.loadedAt, reauthRequired: this.permanentFailureRevisions.get(key) === snapshot.revision };
+    return { authenticated: true, accountKey: key, source: record.source, email: record.email, accountId: snapshot.accountId, accessTokenExpiresAt: snapshot.expiresAt, lastRefresh: record.lastRefreshAt, reauthRequired: this.permanentFailureRevisions.get(key) === snapshot.revision };
   }
 
   async getCredentialSnapshot(accountKey?: string): Promise<CodexCredentialSnapshot> {
@@ -105,7 +104,7 @@ export class CodexAuthManager implements vscode.Disposable {
     if (!key) throw new AuthRequiredError();
     const record = await this.store.getCredential(key);
     if (!record) throw new AuthRequiredError();
-    if (isRefreshableCredential(record)) await this.refreshIfNeeded('proactive', key);
+    await this.refreshIfNeeded('proactive', key);
     const latest = await this.store.getCredential(key);
     if (!latest) throw new AuthRequiredError();
     return snapshotFor(latest, key);
@@ -129,16 +128,17 @@ export class CodexAuthManager implements vscode.Disposable {
     if (previous !== accountKey) this.changes.fire({ reason: 'activeAccountChanged', accountKey });
   }
 
-  async importAuthJson(rawJson: string): Promise<string> {
-    const logger = this.logger?.operation('auth.import');
-    const bundle = parseCodexAuthJson(rawJson);
-    const identity = parseCodexAccountIdentity(bundle.tokens);
-    const record: RefreshableCodexCredentialRecord = { schemaVersion: 2, source: 'importedAuthJson', revision: randomRevision(), tokens: bundle.tokens, email: identity.email, accessTokenExpiresAt: getJwtExpiration(bundle.tokens.access_token), lastRefreshAt: bundle.last_refresh ?? new Date().toISOString() };
-    const accountKey = await this.store.setCredential(record);
-    this.permanentFailureRevisions.delete(accountKey);
-    logger?.info('import.completed', { accountKey, hasUserId: identity.userId !== undefined, hasAccountId: identity.accountId !== undefined, hasEmail: identity.email !== undefined });
-    this.fire('signedIn', accountKey, record.revision);
-    return accountKey;
+  /**
+   * Delete stored copies of Codex CLI credentials, which this extension no longer supports.
+   * Returns how many accounts were removed.
+   */
+  async removeCodexCliCredentials(): Promise<number> {
+    const removed = await this.store.removeCodexCliCredentials();
+    if (removed > 0) {
+      this.logger?.info('codex-cli-credentials.removed', { count: removed });
+      this.changes.fire({ reason: 'signedOut' });
+    }
+    return removed;
   }
 
   async signInWithBrowser(): Promise<string> {
@@ -197,7 +197,7 @@ export class CodexAuthManager implements vscode.Disposable {
     const key = accountKey ?? await this.store.getActiveAccountKey();
     if (!key) return;
     const record = await this.store.getCredential(key);
-    if (record?.source === 'extensionOAuth') await this.oauth.revoke(record.tokens.refresh_token).catch(() => undefined);
+    if (record) await this.oauth.revoke(record.tokens.refresh_token).catch(() => undefined);
     await this.store.deleteCredential(key);
     this.permanentFailureRevisions.delete(key);
     this.refreshPromises.delete(key);
@@ -212,10 +212,10 @@ export class CodexAuthManager implements vscode.Disposable {
   }
 
   private async doRefresh(reason: 'proactive' | 'unauthorized', accountKey: string, expectedRevision?: string): Promise<CodexCredentialSnapshot> {
-    const existing = await this.store.getCredential(accountKey); if (!existing) throw new AuthRequiredError(); if (!isRefreshableCredential(existing)) return snapshotFor(existing, accountKey); if (this.permanentFailureRevisions.get(accountKey) === existing.revision) throw new ReauthRequiredError(); if (reason === 'unauthorized' && expectedRevision && existing.revision !== expectedRevision) return snapshotFor(existing, accountKey); if (reason === 'proactive' && !needsRefresh(existing)) return snapshotFor(existing, accountKey);
+    const existing = await this.store.getCredential(accountKey); if (!existing) throw new AuthRequiredError(); if (this.permanentFailureRevisions.get(accountKey) === existing.revision) throw new ReauthRequiredError(); if (reason === 'unauthorized' && expectedRevision && existing.revision !== expectedRevision) return snapshotFor(existing, accountKey); if (reason === 'proactive' && !needsRefresh(existing)) return snapshotFor(existing, accountKey);
     const logger = this.logger?.operation('auth.refresh', { reason, accountKey, source: existing.source });
     try {
-      return await this.lockFor(accountKey).withLock(async () => { const latest = await this.store.getCredential(accountKey); if (!latest) throw new AuthRequiredError(); if (!isRefreshableCredential(latest)) return snapshotFor(latest, accountKey); if (this.permanentFailureRevisions.get(accountKey) === latest.revision) throw new ReauthRequiredError(); if (reason === 'unauthorized' && expectedRevision && latest.revision !== expectedRevision) return snapshotFor(latest, accountKey); if (reason === 'proactive' && !needsRefresh(latest)) return snapshotFor(latest, accountKey); logger?.info('refresh.started', { accessTokenExpiresAt: latest.accessTokenExpiresAt }); const tokens = await this.oauth.refresh(latest.tokens.refresh_token); const replacement: RefreshableCodexCredentialRecord = { ...latest, revision: randomRevision(), tokens: { ...latest.tokens, ...tokens }, accessTokenExpiresAt: getJwtExpiration(tokens.access_token ?? latest.tokens.access_token), lastRefreshAt: new Date().toISOString() }; await this.store.setCredential(replacement, accountKey); this.permanentFailureRevisions.delete(accountKey); this.fire('tokensRefreshed', accountKey, replacement.revision); logger?.info('refresh.completed'); return snapshotFor(replacement, accountKey); });
+      return await this.lockFor(accountKey).withLock(async () => { const latest = await this.store.getCredential(accountKey); if (!latest) throw new AuthRequiredError(); if (this.permanentFailureRevisions.get(accountKey) === latest.revision) throw new ReauthRequiredError(); if (reason === 'unauthorized' && expectedRevision && latest.revision !== expectedRevision) return snapshotFor(latest, accountKey); if (reason === 'proactive' && !needsRefresh(latest)) return snapshotFor(latest, accountKey); logger?.info('refresh.started', { accessTokenExpiresAt: latest.accessTokenExpiresAt }); const tokens = await this.oauth.refresh(latest.tokens.refresh_token); const replacement: CodexCredentialRecord = { ...latest, revision: randomRevision(), tokens: { ...latest.tokens, ...tokens }, accessTokenExpiresAt: getJwtExpiration(tokens.access_token ?? latest.tokens.access_token), lastRefreshAt: new Date().toISOString() }; await this.store.setCredential(replacement, accountKey); this.permanentFailureRevisions.delete(accountKey); this.fire('tokensRefreshed', accountKey, replacement.revision); logger?.info('refresh.completed'); return snapshotFor(replacement, accountKey); });
     } catch (error) {
       logger?.warn('refresh.failed', { error, remoteCredentialRejected: error instanceof TokenRefreshError && error.status === 401 });
       if (error instanceof TokenRefreshError && error.permanent) {
@@ -236,6 +236,5 @@ export class CodexAuthManager implements vscode.Disposable {
 
   private fire(reason: CodexAuthChangeEvent['reason'], accountKey: string, revision?: string): void { this.changes.fire({ reason, accountKey, revision }); }
 }
-export function needsRefresh(record: CodexCredentialRecord | { tokens: { access_token: string }; last_refresh?: string; lastRefreshAt?: string }): boolean { const access = 'tokens' in record ? record.tokens.access_token : record.accessToken; const last = 'lastRefreshAt' in record ? record.lastRefreshAt : ('last_refresh' in record ? record.last_refresh : undefined); return isJwtExpiringSoon(access, ACCESS_TOKEN_REFRESH_WINDOW_MS) || !last || !Number.isFinite(Date.parse(last)) || Date.now() - Date.parse(last) >= PERIODIC_REFRESH_INTERVAL_MS; }
-function snapshotFor(record: CodexCredentialRecord, accountKey?: string): CodexCredentialSnapshot { return isRefreshableCredential(record) ? { source: record.source, accessToken: record.tokens.access_token, accountId: parseCodexAccountIdentity(record.tokens).accountId, accountKey, expiresAt: record.accessTokenExpiresAt ?? getJwtExpiration(record.tokens.access_token), revision: record.revision, refreshable: true } : { source: record.source, accessToken: record.accessToken, accountId: record.accountId, accountKey, expiresAt: record.accessTokenExpiresAt, revision: record.revision, refreshable: false }; }
-function isRefreshableCredential(record: CodexCredentialRecord | undefined): record is RefreshableCodexCredentialRecord { return record?.source === 'extensionOAuth' || record?.source === 'importedAuthJson'; }
+export function needsRefresh(record: { tokens: { access_token: string }; lastRefreshAt?: string }): boolean { const access = record.tokens.access_token; const last = record.lastRefreshAt; return isJwtExpiringSoon(access, ACCESS_TOKEN_REFRESH_WINDOW_MS) || !last || !Number.isFinite(Date.parse(last)) || Date.now() - Date.parse(last) >= PERIODIC_REFRESH_INTERVAL_MS; }
+function snapshotFor(record: CodexCredentialRecord, accountKey?: string): CodexCredentialSnapshot { return { source: record.source, accessToken: record.tokens.access_token, accountId: parseCodexAccountIdentity(record.tokens).accountId, accountKey, expiresAt: record.accessTokenExpiresAt ?? getJwtExpiration(record.tokens.access_token), revision: record.revision, refreshable: true }; }

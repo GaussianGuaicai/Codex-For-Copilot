@@ -37,7 +37,7 @@ import {
   type ResponseBranchReuseEnvelope,
   type ResponseBranchToolSignatures
 } from './responseBranchStore';
-import { getApiCredentials, isChatGptCredentialEndpoint, missingCredentialsMessage } from './secrets';
+import { getApiCredentials, isOfficialChatGptEndpoint, missingCredentialsMessage } from './secrets';
 import type { CodexAuthManager } from './auth/codexAuthManager';
 import { CodexIdentityManager, inputStartsNewTurn } from './codexIdentity';
 import { getCodexCompatibilityProfile, type CodexRequestIdentity } from './codexProtocol';
@@ -303,7 +303,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
     });
 
     if (!credentials) {
-      if (config.credentialsSource !== 'secretStorage' && !isChatGptCredentialEndpoint(config.baseURL)) {
+      if (config.credentialsSource !== 'secretStorage' && !isOfficialChatGptEndpoint(config.baseURL)) {
         // Signing in cannot help: ChatGPT credentials are withheld from this endpoint.
         // Silent discovery runs often; keep the repeated notice out of the default log level.
         this.outputChannel[options.silent ? 'debug' : 'warn']('provideLanguageModelChatInformation credentials withheld', {
@@ -334,13 +334,13 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
         const action = await vscode.window.showWarningMessage(
           'Codex credentials are required.',
           { modal: true },
-          'Import auth.json',
+          'Sign in with ChatGPT',
           'Sign in with Device Code',
           'Cancel'
         );
 
-        if (action === 'Import auth.json') {
-          await vscode.commands.executeCommand('codexForCopilot.auth.importAuthJson');
+        if (action === 'Sign in with ChatGPT') {
+          await vscode.commands.executeCommand('codexForCopilot.auth.signInWithChatGPT');
         } else if (action === 'Sign in with Device Code') {
           await vscode.commands.executeCommand('codexForCopilot.auth.signInWithDeviceCode');
         }

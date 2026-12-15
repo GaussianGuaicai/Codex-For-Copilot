@@ -10,8 +10,8 @@ The extension source lives in [`src/`](src/). Key modules are:
 - `provider.ts`: language model provider surface and runtime model availability
 - `responseBranchStore.ts`: compatible `previous_response_id` branch reuse
 - `responsesClient.ts`: shared Responses request builder plus HTTP/WebSocket streaming transport facade
-- `secrets.ts`: credential selection across the Codex auth manager, `~/.codex/auth.json`, and SecretStorage
-- `auth/`: imported Codex credential storage, refresh, locking, JWT parsing, and request authentication
+- `secrets.ts`: credential selection across the Codex auth manager, an `OPENAI_API_KEY` in `~/.codex/auth.json`, and SecretStorage
+- `auth/`: ChatGPT sign-in, credential storage, refresh, locking, JWT parsing, and request authentication
 
 The extension manifest declares the `codex-for-copilot` AuthenticationProvider under `contributes.authentication`; its ID and label must match the runtime registration in `src/extension.ts`.
 
@@ -88,4 +88,4 @@ Releases are built by `.github/workflows/release.yml`. Keep `package.json` and `
 
 ## Security & Configuration Tips
 
-Do not commit `~/.codex/auth.json`, API keys, or temporary VSIX artifacts. Prefer account-token auth from the local Codex config. Keep the default backend URL aligned with `https://chatgpt.com/backend-api/codex/responses`.
+Do not commit `~/.codex/auth.json`, API keys, or temporary VSIX artifacts. Prefer the extension's own ChatGPT sign-in. The extension runtime must never use ChatGPT tokens issued to the Codex CLI: `~/.codex/auth.json` only supplies an `OPENAI_API_KEY`, there is no `auth.json` import, and stored copies imported by earlier versions are deleted (never revoked) on activation. The Extension Host test passes its fake token through `CODEX_FOR_COPILOT_TEST_ACCESS_TOKEN`, which the extension reads only in Test mode against a loopback endpoint. A signed-in ChatGPT token is offered only for `https://chatgpt.com`; a loopback `baseURL` (a local relay) gets one only in Test mode, otherwise it is treated like any custom endpoint and gets an API key or nothing. Opt-in developer probes and benchmarks under `test/` may read a developer's own credentials file. Keep the default backend URL aligned with `https://chatgpt.com/backend-api/codex/responses`.

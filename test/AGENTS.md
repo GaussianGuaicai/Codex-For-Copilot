@@ -33,7 +33,7 @@
 - Provider integration must cover large sanitized arguments, multiple tool boundaries, live Trace gating, and deferred telemetry based on the immutable serialized replay snapshot.
 - Prefer narrow transport semantics checks over broad suites.
 - Authentication smoke coverage must verify that a native ChatGPT sign-in adds a VS Code session, a token refresh changes it, and sign-out removes it, and that no session carries a stored ChatGPT access token.
-- Authentication smoke coverage must preserve distinct local storage keys for different ChatGPT users sharing a workspace, while re-importing one verified owner updates its existing key.
+- Authentication smoke coverage must preserve distinct local storage keys for different ChatGPT users sharing a workspace, while signing in again as one verified owner updates its existing key.
 - Inactive-account usage reads must use stored credentials without invoking the refresh-and-retry path; only the active account may refresh while loading account limits.
 - Authentication-provider session enumeration must use stored snapshots so account switching never refreshes unrelated credentials.
 - Logging smoke coverage must assert local account keys are hashed alongside existing credential and request identifier redaction.

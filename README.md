@@ -44,10 +44,11 @@ Open the Command Palette and choose one of the following:
 
 - **`Codex for Copilot: Sign in with ChatGPT`** for the normal browser-based login flow.
 - **`Codex for Copilot: Sign in with Device Code`** when a loopback browser callback is unavailable.
-- **`Codex for Copilot: Import Codex auth.json`** to import existing Codex CLI ChatGPT credentials.
 - **`Codex: Set API Key`** to store an API key in VS Code SecretStorage.
 
-The extension stores imported and signed-in ChatGPT credentials in VS Code SecretStorage and refreshes them automatically, including refresh-token rotation. On activation and every five minutes while VS Code is running, it checks all stored accounts (including inactive ones) and refreshes only those due. Importing copies the credentials and never writes to the original `~/.codex/auth.json` file; signing out of an imported credential only removes the extension's copy. The direct `~/.codex/auth.json` fallback remains read-only. If another client rotates or revokes an imported refresh token, the extension's copy cannot recover automatically; sign in through this extension for separate credentials, or re-import a current `auth.json` for that account.
+The extension stores signed-in ChatGPT credentials in VS Code SecretStorage and refreshes them automatically, including refresh-token rotation. On activation and every five minutes while VS Code is running, it checks all stored accounts (including inactive ones) and refreshes only those due.
+
+The extension does not use the ChatGPT tokens the Codex CLI keeps in `~/.codex/auth.json`. It only reads an `OPENAI_API_KEY` from that file, as an API key. Earlier versions could import that file; accounts imported that way are removed on update, without signing the Codex CLI out, and you are asked to sign in with ChatGPT instead.
 
 ### 3. Select Codex
 
@@ -86,7 +87,7 @@ Hosted Web Search is independent from Native Tool Search. It remains available w
 ## Requirements
 
 - VS Code 1.104.0 or newer.
-- A ChatGPT sign-in, imported Codex CLI `auth.json`, or API key.
+- A ChatGPT sign-in or an API key.
 
 ## Common commands
 
@@ -102,7 +103,6 @@ Hosted Web Search is independent from Native Tool Search. It remains available w
 - `Codex for Copilot: Switch Codex Account`
 - `Codex for Copilot: Remove Codex Account`
 - `Codex for Copilot: Sign in with Device Code`
-- `Codex for Copilot: Import Codex auth.json`
 - `Codex for Copilot: Show Auth Status`
 - `Codex for Copilot: Sign Out (All Accounts)`
 
@@ -145,7 +145,7 @@ For a proxy-required network, set VS Code's `http.proxy` setting or the Extensio
 
 Settings that decide where requests go, how the client identifies itself, or what requests send and cost (backend URL, credential source, `client_version`, protocol and request-identity profiles, header or metadata overrides, instructions, service tier, and Web Search live access, allowed domains, and context size) are read only from your User settings. Workspace, folder, remote-machine, and Dev Container settings cannot change them, so an opened repository cannot redirect your requests, add to their instructions, or make them use more of your plan. Remote windows use your local User settings.
 
-ChatGPT credentials are only sent to `https://chatgpt.com`, or to a loopback address for local testing. If the backend URL points anywhere else, including `chat.openai.com`, the extension withholds ChatGPT credentials and uses an API key saved with **Codex: Set API Key** instead.
+ChatGPT credentials are only sent to `https://chatgpt.com`. If the backend URL points anywhere else, including `chat.openai.com` or a local relay on a loopback address, the extension withholds ChatGPT credentials and uses an API key saved with **Codex: Set API Key** instead.
 
 ## Develop locally
 
@@ -171,7 +171,7 @@ Release and Marketplace publishing details are documented in [docs/releasing.md]
 
 In Remote-SSH, Dev Containers, WSL, and Codespaces, the extension prefers the remote workspace host to work around [issue #25](https://github.com/GaussianGuaicai/Codex-For-Copilot/issues/25). It runs locally in local workspaces. No settings change is needed.
 
-VS Code SecretStorage credentials remain available. The `~/.codex/auth.json` fallback is read on the host running the extension. Browser sign-in uses VS Code port forwarding when the extension runs remotely and offers Device Code sign-in if the required callback cannot be reached. When importing `auth.json` from a remote window, choose **Local computer** or **Remote workspace** to pick the file from that machine.
+VS Code SecretStorage credentials remain available. An `OPENAI_API_KEY` in `~/.codex/auth.json` is read on the host running the extension. Browser sign-in uses VS Code port forwarding when the extension runs remotely and offers Device Code sign-in if the required callback cannot be reached.
 
 This preference remains remote after [VS Code fixes the routing bug](https://github.com/microsoft/vscode/issues/326554); it does not automatically switch back to the local host.
 

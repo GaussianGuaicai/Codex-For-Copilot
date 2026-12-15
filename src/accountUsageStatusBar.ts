@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { buildCodexAccountUsageDisplay, fetchCodexAccountUsage, type CodexAccountUsageSnapshot } from './accountUsage';
 import type { CodexAuthManager } from './auth/codexAuthManager';
 import { getProviderConfig } from './config';
-import { getApiCredentials, getCodexCredentialsForAccount, isChatGptCredentialEndpoint, type ApiCredentials } from './secrets';
+import { getApiCredentials, getCodexCredentialsForAccount, isOfficialChatGptEndpoint, type ApiCredentials } from './secrets';
 import { type CodexLogSink, CodexLogger, createCodexLogger } from './codexLogger';
 import { resolveRequestIdentity } from './codexRequestIdentity';
 
@@ -145,7 +145,7 @@ export class CodexAccountUsageStatusBar implements vscode.Disposable {
     if (!activeCredentials || activeCredentials.kind !== 'codexAccessToken') {
       this.usageByAccount.clear();
       this.statusBarItem.hide();
-      logger.debug('refresh.skipped', { reason: isChatGptCredentialEndpoint(config.baseURL) ? 'credentials-unavailable' : 'endpoint-not-allowed' });
+      logger.debug('refresh.skipped', { reason: isOfficialChatGptEndpoint(config.baseURL) ? 'credentials-unavailable' : 'endpoint-not-allowed' });
       return;
     }
 

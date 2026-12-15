@@ -563,7 +563,7 @@ async function runNativeReplayValidationSmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: `native-validation-token-${accountId}`,
           accountId,
           revision: 'native-validation-revision',
@@ -3169,7 +3169,7 @@ async function runAutoTransportHttpContinuationRecoverySmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'auto-continuation-token',
           accountId: 'auto-continuation-account',
           revision: 'auto-continuation-revision',
@@ -4185,7 +4185,7 @@ async function runNativeHostedCanonicalReplaySmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'native-replay-token',
           accountId: 'native-replay-account',
           revision: 'native-replay-revision',
@@ -4439,7 +4439,7 @@ async function runNativeHostedCrossThreadBudgetDowngradeSmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'cross-thread-token',
           accountId: 'cross-thread-account',
           revision: 'cross-thread-revision',
@@ -4725,7 +4725,7 @@ async function runNativeAutoFallbackRawStateIsolationSmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'fallback-isolation-token',
           accountId: 'fallback-isolation-account',
           revision: 'fallback-isolation-revision',
@@ -5045,7 +5045,7 @@ async function runNativeHostedToolOutputContinuationRecoverySmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'native-ws-replay-token',
           accountId: 'native-ws-replay-account',
           revision: 'native-ws-replay-revision',
@@ -5917,7 +5917,8 @@ async function runProviderAccountKeyPinningSmokeTest() {
       return credential('account-a-new-token');
     }
   };
-  const context = { subscriptions: [] };
+  // A loopback mock receives the signed-in token only in ExtensionMode.Test.
+  const context = { subscriptions: [], extensionMode: 3 };
   const provider = new CodexModelProvider(
     context,
     createOutputChannel(),
@@ -7257,7 +7258,7 @@ async function runLocalTokenEstimateDiagnosticSmokeTest() {
       async getCredentialSnapshot() {
         credentialSnapshotCount += 1;
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'local-estimate-token',
           revision: 'local-estimate-revision',
           refreshable: false

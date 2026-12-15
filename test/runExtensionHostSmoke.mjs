@@ -21,11 +21,8 @@ const launchArgs = [
 ];
 
 try {
-  await mkdir(join(testHome, '.codex'), { recursive: true });
-  await writeFile(
-    join(testHome, '.codex', 'auth.json'),
-    JSON.stringify({ tokens: { access_token: 'extension-host-smoke-token' } })
-  );
+  // An empty home keeps the developer's own ~/.codex/auth.json out of the test.
+  await mkdir(testHome, { recursive: true });
   await mkdir(join(userDataDir, 'User'), { recursive: true });
   await writeFile(
     join(userDataDir, 'User', 'settings.json'),
@@ -38,6 +35,8 @@ try {
     extensionTestsPath,
     extensionTestsEnv: {
       CODEX_EXTENSION_HOST_SMOKE_RESULT_PATH: resultPath,
+      // Read only in Test mode against the loopback mock (see TEST_ACCESS_TOKEN_ENV in src/secrets.ts).
+      CODEX_FOR_COPILOT_TEST_ACCESS_TOKEN: 'extension-host-smoke-token',
       HOME: testHome,
       USERPROFILE: testHome
     },

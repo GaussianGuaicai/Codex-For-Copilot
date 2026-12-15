@@ -128,25 +128,31 @@ try {
       }
     : init);
 
-  const credentials = await getApiCredentials({
+  // The extension never sends Codex CLI tokens from auth.json to OpenAI; this developer probe
+  // builds the same credential shape from the developer's own credentials file instead.
+  if (typeof auth.tokens?.access_token !== 'string' || !auth.tokens.access_token.trim()) {
+    throw new Error('No ChatGPT access token was found in the credentials file (set CODEX_AUTH_FILE).');
+  }
+  const credentials = {
+    apiKey: auth.tokens.access_token.trim(),
+    headers: {
+      'User-Agent': DEFAULT_USER_AGENT,
+      ...(typeof auth.tokens.account_id === 'string' && auth.tokens.account_id.trim()
+        ? { 'ChatGPT-Account-ID': auth.tokens.account_id.trim() }
+        : {})
+    },
+    source: 'codexAuth',
+    kind: 'codexAccessToken',
+    omitMaxOutputTokens: true
+  };
+  const extensionCredentials = await getApiCredentials({
     secrets: {
       async get() {
-        return 'sk-stored-key-should-not-win';
+        return 'sk-stored-key-should-win';
       }
     }
   });
-
-  if (!credentials) {
-    throw new Error('No credentials were resolved from ~/.codex/auth.json.');
-  }
-
-  assertEqual(credentials.source, 'codexAuth', 'credential source');
-  assertEqual(credentials.apiKey, auth.tokens.access_token, 'resolved access token');
-  assertEqual(credentials.headers['User-Agent'], DEFAULT_USER_AGENT, 'default user agent');
-  if (typeof auth.tokens.account_id === 'string' && auth.tokens.account_id) {
-    assertEqual(credentials.headers['ChatGPT-Account-ID'], auth.tokens.account_id, 'account id header');
-  }
-  assertEqual(credentials.omitMaxOutputTokens, true, 'omit max_output_tokens');
+  assertEqual(extensionCredentials?.apiKey === auth.tokens.access_token, false, 'the extension does not read Codex CLI tokens from auth.json');
   const discoveredModels = await fetchAvailableModels({
     baseURL: 'https://chatgpt.com/backend-api/codex/responses',
     clientVersion: getProviderConfig().clientVersion,

@@ -1876,7 +1876,7 @@ export function normalizeResponsesError(error: unknown, baseURL: string): Error 
 
   if (error instanceof AuthenticationError) {
     return new Error(
-      `Responses API authentication failed. Check the stored API key or ~/.codex/auth.json credentials.${formatRequestId(error)} ${error.message}`.trim(),
+      `Responses API authentication failed. Check the stored API key, or sign in with ChatGPT again.${formatRequestId(error)} ${error.message}`.trim(),
       { cause: error }
     );
   }
@@ -1904,7 +1904,7 @@ export function normalizeResponsesError(error: unknown, baseURL: string): Error 
 
   if (message.includes('401') || /unauthorized|invalid api key/i.test(message)) {
     return new Error(
-      `Responses API authentication failed. Check the stored API key or ~/.codex/auth.json credentials. ${message}`,
+      `Responses API authentication failed. Check the stored API key, or sign in with ChatGPT again. ${message}`,
       { cause: error instanceof Error ? error : undefined }
     );
   }

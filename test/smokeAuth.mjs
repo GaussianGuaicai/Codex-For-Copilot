@@ -3,7 +3,6 @@ import Module from 'node:module';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 import { resolveTestTempDirectory } from './testTempDirectory.mjs';
 
@@ -14,7 +13,6 @@ const repoImport = (relativePath) => JSON.stringify(join(process.cwd(), relative
 const require = createRequire(import.meta.url);
 const moduleLoad = Module._load;
 const nativeFetch = globalThis.fetch;
-let localFilePanel;
 const configValues = new Map();
 let onInformationMessage = async () => undefined;
 let cancelDeviceLogin;
@@ -57,20 +55,8 @@ Module._load = function patchedLoad(request, parent, isMain) {
           const cancellation = new EventEmitter();
           cancelDeviceLogin = () => cancellation.fire();
           return task({ report() {} }, { isCancellationRequested: false, onCancellationRequested: cancellation.event });
-        },
-        createWebviewPanel: (_id, _title, _column, options) => {
-          const disposed = new EventEmitter();
-          const messages = new EventEmitter();
-          localFilePanel = {
-            options,
-            webview: { onDidReceiveMessage: messages.event, send: (message) => messages.fire(message) },
-            onDidDispose: disposed.event,
-            dispose: () => disposed.fire()
-          };
-          return localFilePanel;
         }
       },
-      ViewColumn: { Active: -1 },
       ProgressLocation: { Notification: 15 },
       commands: { executeCommand: async () => undefined },
       EventEmitter
@@ -79,7 +65,6 @@ Module._load = function patchedLoad(request, parent, isMain) {
   return moduleLoad.call(this, request, parent, isMain);
 };
 await import('node:fs/promises').then(({ writeFile }) => writeFile(entryPath, `
-export * from ${repoImport('src/auth/codexAuthJsonImporter')};
 export * from ${repoImport('src/auth/codexAccountIdentity')};
 export * from ${repoImport('src/auth/codexJwt')};
 export * from ${repoImport('src/auth/codexAuthManager')};
@@ -92,7 +77,6 @@ export * from ${repoImport('src/auth/codexOAuthClient')};
 export * from ${repoImport('src/auth/codexAuthenticationProvider')};
 export * from ${repoImport('src/auth/codexLoopbackLogin')};
 export * from ${repoImport('src/auth/codexDeviceCodeLogin')};
-export * from ${repoImport('src/auth/codexLocalAuthFile')};
 export * from ${repoImport('src/secrets')};
 `));
 
@@ -110,29 +94,22 @@ try {
   const auth = require(bundlePath);
   const futureToken = jwt({ exp: Math.floor(Date.now() / 1000) + 3600, email: 'user@example.com' });
   const soonToken = jwt({ exp: Math.floor(Date.now() / 1000) + 60 });
-  const valid = auth.parseCodexAuthJson(JSON.stringify({
-    auth_mode: 'chatgpt',
+  const valid = {
     tokens: {
       id_token: futureToken,
       access_token: futureToken,
       refresh_token: 'refresh-token',
       account_id: 'acct_1'
     },
-    OPENAI_API_KEY: 'ignored'
-  }));
-
-  assertEqual(valid.auth_mode, 'chatgpt', 'auth mode');
-  assertEqual(valid.tokens.refresh_token, 'refresh-token', 'refresh token');
-  assertEqual('OPENAI_API_KEY' in valid, false, 'extra fields ignored');
-  assertThrows(() => auth.parseCodexAuthJson('{'), 'malformed JSON rejected');
-  assertThrows(() => auth.parseCodexAuthJson(JSON.stringify({ auth_mode: 'api', tokens: {} })), 'unsupported mode rejected');
-  assertThrows(() => auth.parseCodexAuthJson(JSON.stringify({ auth_mode: 'chatgpt', tokens: { id_token: 'a', access_token: 'b' } })), 'missing refresh token rejected');
+    lastRefreshAt: new Date().toISOString()
+  };
 
   assertEqual(auth.getJwtExpiration(futureToken), JSON.parse(Buffer.from(futureToken.split('.')[1], 'base64url').toString()).exp * 1000, 'jwt expiration');
   assertEqual(auth.getJwtExpiration('not-a-jwt'), undefined, 'malformed jwt expiration');
   assertEqual(auth.isJwtExpiringSoon(soonToken, 5 * 60 * 1000), true, 'expiring soon');
   assertEqual(auth.needsRefresh({ ...valid, tokens: { ...valid.tokens, access_token: soonToken } }), true, 'refresh when access token expires soon');
-  assertEqual(auth.needsRefresh({ ...valid, last_refresh: new Date(Date.now() - 9 * 24 * 60 * 60 * 1000).toISOString() }), true, 'refresh when last_refresh is old');
+  assertEqual(auth.needsRefresh(valid), false, 'no refresh for a fresh access token and recent refresh');
+  assertEqual(auth.needsRefresh({ ...valid, lastRefreshAt: new Date(Date.now() - 9 * 24 * 60 * 60 * 1000).toISOString() }), true, 'refresh when the last refresh is old');
 
   const nestedTokens = {
     id_token: jwt({
@@ -212,53 +189,50 @@ try {
   assertEqual(refreshedNestedCredentials.headers['ChatGPT-Account-ID'], 'nested-workspace', 'active provider credentials retain the resolved workspace header');
   nestedManager.dispose();
 
-  const importedSecrets = new Map();
-  const importedSecretStorage = {
-    async get(key) { return importedSecrets.get(key); },
-    async store(key, value) { importedSecrets.set(key, value); },
-    async delete(key) { importedSecrets.delete(key); }
+  const signedInSecrets = new Map();
+  const signedInSecretStorage = {
+    async get(key) { return signedInSecrets.get(key); },
+    async store(key, value) { signedInSecrets.set(key, value); },
+    async delete(key) { signedInSecrets.delete(key); }
   };
-  const importedRefreshCalls = [];
-  let importedRevokeCalls = 0;
-  const importedManager = new auth.CodexAuthManager(
-    new auth.CodexSecretStore(importedSecretStorage),
+  const signedInRefreshCalls = [];
+  let signedInRevokeCalls = 0;
+  const signedInManager = new auth.CodexAuthManager(
+    new auth.CodexSecretStore(signedInSecretStorage),
     () => ({ async withLock(callback) { return callback(); } }),
     {
       async refresh(refreshToken) {
-        importedRefreshCalls.push(refreshToken);
+        signedInRefreshCalls.push(refreshToken);
         return { access_token: futureToken, refresh_token: 'rotated-refresh-token', account_id: 'acct_2' };
       },
-      async revoke() { importedRevokeCalls += 1; }
+      async revoke() { signedInRevokeCalls += 1; }
     }
   );
-  const importedEvents = [];
-  const importedSubscription = importedManager.onDidChangeAuth((event) => importedEvents.push(event));
-  const importedAccountKey = await importedManager.importAuthJson(JSON.stringify({
-    auth_mode: 'chatgpt',
-    tokens: {
+  const signedInEvents = [];
+  const signedInSubscription = signedInManager.onDidChangeAuth((event) => signedInEvents.push(event));
+  const signedInAccountKey = await signedInManager.completeSignIn({
       id_token: futureToken,
       access_token: soonToken,
-      refresh_token: 'imported-refresh-token',
+      refresh_token: 'signed-in-refresh-token',
       account_id: 'acct_1'
-    }
-  }));
-  const accountSecretKey = `codexForCopilot.codexAuthAccount.${importedAccountKey}`;
-  const importedBeforeRefresh = JSON.parse(importedSecrets.get(accountSecretKey));
-  assertEqual(importedBeforeRefresh.source, 'importedAuthJson', 'auth.json import retains its credential source');
-  assertEqual(importedBeforeRefresh.tokens.refresh_token, 'imported-refresh-token', 'auth.json import stores its refresh token');
-  const importedSnapshot = await importedManager.getCredentialSnapshot();
-  const importedAfterRefresh = JSON.parse(importedSecrets.get(accountSecretKey));
-  assertEqual(importedSnapshot.source, 'importedAuthJson', 'auth.json import remains identifiable after refresh');
-  assertEqual(importedSnapshot.refreshable, true, 'auth.json import is refreshable');
-  assertEqual(JSON.stringify(importedRefreshCalls), JSON.stringify(['imported-refresh-token']), 'auth.json import enters the automatic refresh path');
-  assertEqual(importedAfterRefresh.tokens.refresh_token, 'rotated-refresh-token', 'auth.json refresh persists refresh-token rotation');
-  assertEqual(importedAfterRefresh.tokens.account_id, 'acct_2', 'auth.json refresh persists refreshed account metadata');
-  assertEqual(JSON.stringify(importedEvents.map((event) => event.reason)), JSON.stringify(['signedIn', 'tokensRefreshed']), 'auth.json import emits sign-in and refresh events');
-  await importedManager.signOut();
-  assertEqual(importedSecrets.has(accountSecretKey), false, 'sign-out removes the imported credential copy');
-  assertEqual(importedRevokeCalls, 0, 'sign-out does not revoke an imported auth.json credential');
-  importedSubscription.dispose();
-  importedManager.dispose();
+    });
+  const accountSecretKey = `codexForCopilot.codexAuthAccount.${signedInAccountKey}`;
+  const signedInBeforeRefresh = JSON.parse(signedInSecrets.get(accountSecretKey));
+  assertEqual(signedInBeforeRefresh.source, 'extensionOAuth', 'sign-in stores an extension credential');
+  assertEqual(signedInBeforeRefresh.tokens.refresh_token, 'signed-in-refresh-token', 'sign-in stores its refresh token');
+  const refreshedSignInSnapshot = await signedInManager.getCredentialSnapshot();
+  const signedInAfterRefresh = JSON.parse(signedInSecrets.get(accountSecretKey));
+  assertEqual(refreshedSignInSnapshot.source, 'extensionOAuth', 'the credential source is unchanged after refresh');
+  assertEqual(refreshedSignInSnapshot.refreshable, true, 'signed-in credentials are refreshable');
+  assertEqual(JSON.stringify(signedInRefreshCalls), JSON.stringify(['signed-in-refresh-token']), 'an expiring sign-in enters the automatic refresh path');
+  assertEqual(signedInAfterRefresh.tokens.refresh_token, 'rotated-refresh-token', 'refresh persists refresh-token rotation');
+  assertEqual(signedInAfterRefresh.tokens.account_id, 'acct_2', 'refresh persists refreshed account metadata');
+  assertEqual(JSON.stringify(signedInEvents.map((event) => event.reason)), JSON.stringify(['signedIn', 'tokensRefreshed']), 'sign-in emits sign-in and refresh events');
+  await signedInManager.signOut();
+  assertEqual(signedInSecrets.has(accountSecretKey), false, 'sign-out removes the stored credential');
+  assertEqual(signedInRevokeCalls, 1, 'sign-out revokes the extension credential');
+  signedInSubscription.dispose();
+  signedInManager.dispose();
 
   const staleSecrets = new Map();
   const staleStorage = new auth.CodexSecretStore({
@@ -279,10 +253,7 @@ try {
       async revoke() {}
     }
   );
-  const staleAccountKey = await staleManager.importAuthJson(JSON.stringify({
-    auth_mode: 'chatgpt',
-    tokens: { id_token: futureToken, access_token: futureToken, refresh_token: 'initial-refresh' }
-  }));
+  const staleAccountKey = await staleManager.completeSignIn({ id_token: futureToken, access_token: futureToken, refresh_token: 'initial-refresh' });
   const staleSnapshot = await staleManager.getCredentialSnapshot(staleAccountKey);
   const staleContext = { accountKey: staleAccountKey, snapshotRevision: staleSnapshot.revision, visibleActivity: false, reason: 'http401' };
   const refreshedSnapshot = await staleManager.recoverFromUnauthorized(staleContext);
@@ -307,9 +278,7 @@ try {
     async revoke() {}
   };
   const firstWindow = new auth.CodexAuthManager(lockedStorage, () => ({ async withLock(callback) { return callback(); } }), lockedOAuth);
-  const lockedAccountKey = await firstWindow.importAuthJson(JSON.stringify({
-    auth_mode: 'chatgpt', tokens: { id_token: futureToken, access_token: futureToken, refresh_token: 'locked-original-refresh' }
-  }));
+  const lockedAccountKey = await firstWindow.completeSignIn({ id_token: futureToken, access_token: futureToken, refresh_token: 'locked-original-refresh' });
   const lockedOriginal = await firstWindow.getCredentialSnapshot(lockedAccountKey);
   const lockedContext = { accountKey: lockedAccountKey, snapshotRevision: lockedOriginal.revision, visibleActivity: false, reason: 'http401' };
   const secondWindow = new auth.CodexAuthManager(lockedStorage, () => ({ async withLock(callback) {
@@ -342,18 +311,14 @@ try {
   );
   const rejectedEvents = [];
   rejectedManager.onDidChangeAuth((event) => rejectedEvents.push(event));
-  const rejectedAccountKey = await rejectedManager.importAuthJson(JSON.stringify({
-    auth_mode: 'chatgpt', tokens: { id_token: futureToken, access_token: soonToken, refresh_token: 'rejected-refresh', account_id: 'workspace-rejected' }
-  }));
+  const rejectedAccountKey = await rejectedManager.completeSignIn({ id_token: futureToken, access_token: soonToken, refresh_token: 'rejected-refresh', account_id: 'workspace-rejected' });
   await assertRejects(() => rejectedManager.getCredentialSnapshot(rejectedAccountKey), 'permanent proactive refresh rejection requires reauthentication');
   assertEqual((await rejectedManager.getStatus(rejectedAccountKey)).reauthRequired, true, 'rejected proactive refresh marks the account as requiring reauthentication');
   await assertRejects(() => rejectedManager.getCredentialSnapshot(rejectedAccountKey), 'rejected account does not refresh again');
   assertEqual(rejectedRefreshCalls, 1, 'permanent proactive rejection does not flood the token endpoint');
   assertEqual(rejectedEvents.filter((event) => event.reason === 'reauthRequired').length, 1, 'permanent proactive rejection emits one reauthentication event');
-  await rejectedManager.importAuthJson(JSON.stringify({
-    auth_mode: 'chatgpt', tokens: { id_token: futureToken, access_token: futureToken, refresh_token: 'recovered-refresh', account_id: 'workspace-rejected' }
-  }));
-  assertEqual((await rejectedManager.getStatus(rejectedAccountKey)).reauthRequired, false, 'fresh re-import clears reauthentication state');
+  await rejectedManager.completeSignIn({ id_token: futureToken, access_token: futureToken, refresh_token: 'recovered-refresh', account_id: 'workspace-rejected' });
+  assertEqual((await rejectedManager.getStatus(rejectedAccountKey)).reauthRequired, false, 'signing in again clears reauthentication state');
   const stillValidSnapshot = await rejectedManager.getCredentialSnapshot(rejectedAccountKey);
   await assertRejects(() => rejectedManager.recoverFromUnauthorized({
     accountKey: rejectedAccountKey,
@@ -382,12 +347,10 @@ try {
       async revoke() {}
     }
   );
-  const activeKey = await periodicManager.importAuthJson(authJsonFor('active', 'workspace', 'active@example.com', soonToken));
-  const inactiveKey = await periodicManager.importAuthJson(authJsonFor('inactive', 'workspace', 'inactive@example.com', soonToken));
-  const freshKey = await periodicManager.importAuthJson(authJsonFor('fresh', 'workspace', 'fresh@example.com', futureToken));
-  const brokenKey = await periodicManager.importAuthJson(JSON.stringify({
-    auth_mode: 'chatgpt', tokens: { ...authJsonTokens('broken', 'workspace', 'broken@example.com', soonToken), refresh_token: 'broken-refresh' }
-  }));
+  const activeKey = await periodicManager.completeSignIn(accountTokens('active', 'workspace', 'active@example.com', soonToken));
+  const inactiveKey = await periodicManager.completeSignIn(accountTokens('inactive', 'workspace', 'inactive@example.com', soonToken));
+  const freshKey = await periodicManager.completeSignIn(accountTokens('fresh', 'workspace', 'fresh@example.com', futureToken));
+  const brokenKey = await periodicManager.completeSignIn({ ...accountTokens('broken', 'workspace', 'broken@example.com', soonToken), refresh_token: 'broken-refresh' });
   const originalSetInterval = globalThis.setInterval;
   const originalClearInterval = globalThis.clearInterval;
   let periodicTick;
@@ -424,7 +387,7 @@ try {
         }
       });
     });
-    await periodicManager.importAuthJson(authJsonFor('inactive', 'workspace', 'inactive@example.com', soonToken));
+    await periodicManager.completeSignIn(accountTokens('inactive', 'workspace', 'inactive@example.com', soonToken));
     periodicTick();
     await renewedInactive;
     assertEqual(periodicCalls.filter((token) => token === 'broken-refresh').length, 1, 'periodic ticks do not retry permanently rejected credentials');
@@ -444,12 +407,12 @@ try {
   assertEqual(profileIdentity.email, 'profile@example.com', 'identity parser reads the profile email claim');
 
   const multiAccountSecrets = new Map();
-  const multiAccountManager = createImportedManager(auth, multiAccountSecrets);
-  const userAWorkspaceOne = authJsonFor('user-a', 'workspace-1', 'a@example.com', 'user-a-token');
-  const userBWorkspaceOne = authJsonFor('user-b', 'workspace-1', 'b@example.com', 'user-b-token');
-  const userAWorkspaceTwo = authJsonFor('user-a', 'workspace-2', 'a@example.com', 'user-a-workspace-two-token');
-  const userAKey = await multiAccountManager.importAuthJson(userAWorkspaceOne);
-  const userBKey = await multiAccountManager.importAuthJson(userBWorkspaceOne);
+  const multiAccountManager = createSignedInManager(auth, multiAccountSecrets);
+  const userAWorkspaceOne = accountTokens('user-a', 'workspace-1', 'a@example.com', 'user-a-token');
+  const userBWorkspaceOne = accountTokens('user-b', 'workspace-1', 'b@example.com', 'user-b-token');
+  const userAWorkspaceTwo = accountTokens('user-a', 'workspace-2', 'a@example.com', 'user-a-workspace-two-token');
+  const userAKey = await multiAccountManager.completeSignIn(userAWorkspaceOne);
+  const userBKey = await multiAccountManager.completeSignIn(userBWorkspaceOne);
   assertEqual((await multiAccountManager.listAccounts()).length, 2, 'different users in one workspace retain separate accounts');
   assertEqual(userAKey === userBKey, false, 'different users in one workspace receive distinct local keys');
   await multiAccountManager.switchAccount(userAKey);
@@ -459,11 +422,11 @@ try {
   const inactiveAccountCredentials = await auth.getCodexCredentialsForAccount(multiAccountManager, userAKey, false);
   assertEqual(inactiveAccountCredentials.apiKey, 'user-a-token', 'inactive account usage credentials retain the stored token');
   assertEqual(inactiveAccountCredentials.authManager, undefined, 'inactive account usage credentials do not trigger refresh or 401 retry');
-  const updatedUserAKey = await multiAccountManager.importAuthJson(authJsonFor('user-a', 'workspace-1', 'a@example.com', 'user-a-new-token'));
-  assertEqual(updatedUserAKey, userAKey, 're-importing the same owner reuses its local key');
-  assertEqual((await multiAccountManager.listAccounts()).length, 2, 're-importing the same owner does not duplicate the account');
-  assertEqual((await multiAccountManager.getCredentialSnapshot(userAKey)).accessToken, 'user-a-new-token', 're-importing updates the existing owner credentials');
-  const userAWorkspaceTwoKey = await multiAccountManager.importAuthJson(userAWorkspaceTwo);
+  const updatedUserAKey = await multiAccountManager.completeSignIn(accountTokens('user-a', 'workspace-1', 'a@example.com', 'user-a-new-token'));
+  assertEqual(updatedUserAKey, userAKey, 'signing in again as the same owner reuses its local key');
+  assertEqual((await multiAccountManager.listAccounts()).length, 2, 'signing in again as the same owner does not duplicate the account');
+  assertEqual((await multiAccountManager.getCredentialSnapshot(userAKey)).accessToken, 'user-a-new-token', 'signing in again updates the existing owner credentials');
+  const userAWorkspaceTwoKey = await multiAccountManager.completeSignIn(userAWorkspaceTwo);
   assertEqual(userAWorkspaceTwoKey === userAKey, false, 'the same user in a different workspace receives a separate local key');
   assertEqual((await multiAccountManager.listAccounts()).length, 3, 'the same user can retain independent workspace accounts');
   const multiAccountProvider = new auth.CodexAuthenticationProvider(multiAccountManager);
@@ -478,17 +441,17 @@ try {
   multiAccountProvider.dispose();
   multiAccountManager.dispose();
 
-  const legacyUserATokens = authJsonTokens('user-a', 'workspace-1', 'a@example.com', 'legacy-user-a-token');
+  const legacyUserATokens = accountTokens('user-a', 'workspace-1', 'a@example.com', 'legacy-user-a-token');
   const legacyV2Secrets = new Map([
     ['codexForCopilot.codexAuthAccounts', JSON.stringify({ accountKeys: ['workspace-1'], activeAccountKey: 'workspace-1' })],
-    ['codexForCopilot.codexAuthAccount.workspace-1', JSON.stringify({ schemaVersion: 2, source: 'importedAuthJson', revision: 'legacy-user-a', tokens: legacyUserATokens, email: 'a@example.com', lastRefreshAt: new Date().toISOString() })]
+    ['codexForCopilot.codexAuthAccount.workspace-1', JSON.stringify({ schemaVersion: 2, source: 'extensionOAuth', revision: 'legacy-user-a', tokens: legacyUserATokens, email: 'a@example.com', lastRefreshAt: new Date().toISOString() })]
   ]);
-  const legacyV2Manager = createImportedManager(auth, legacyV2Secrets);
-  const legacyUserBKey = await legacyV2Manager.importAuthJson(userBWorkspaceOne);
+  const legacyV2Manager = createSignedInManager(auth, legacyV2Secrets);
+  const legacyUserBKey = await legacyV2Manager.completeSignIn(userBWorkspaceOne);
   assertEqual(legacyUserBKey === 'workspace-1', false, 'legacy workspace key does not overwrite another user in the workspace');
   assertEqual(JSON.parse(legacyV2Secrets.get('codexForCopilot.codexAuthAccount.workspace-1')).tokens.access_token, 'legacy-user-a-token', 'legacy workspace credential remains unchanged');
-  assertEqual((await legacyV2Manager.listAccounts()).length, 2, 'legacy storage retains both owners after import');
-  assertEqual(await legacyV2Manager.importAuthJson(userAWorkspaceOne), 'workspace-1', 're-importing the legacy owner retains its existing workspace key');
+  assertEqual((await legacyV2Manager.listAccounts()).length, 2, 'legacy storage retains both owners after sign-in');
+  assertEqual(await legacyV2Manager.completeSignIn(userAWorkspaceOne), 'workspace-1', 'signing in again as the legacy owner retains its existing workspace key');
   legacyV2Manager.dispose();
 
   const rawImportedSecrets = new Map([
@@ -499,16 +462,24 @@ try {
     async store(key, value) { rawImportedSecrets.set(key, value); },
     async delete(key) { rawImportedSecrets.delete(key); }
   });
-  const migratedRawImport = await rawImportedStore.getCredential();
-  assertEqual(migratedRawImport.source, 'importedAuthJson', 'pre-schema auth.json import migrates into the refreshable path');
-  assertEqual(migratedRawImport.tokens.refresh_token, 'refresh-token', 'pre-schema auth.json migration preserves the refresh token');
-  const migratedKey = (await rawImportedStore.listAccountKeys())[0];
-  assertEqual(rawImportedSecrets.has('codexForCopilot.codexAuthBundle'), false, 'legacy single-key record is removed after migration');
-  assertEqual(JSON.parse(rawImportedSecrets.get(`codexForCopilot.codexAuthAccount.${migratedKey}`)).source, 'importedAuthJson', 'pre-schema auth.json migration persists a stable schema-v2 record');
+  assertEqual(await rawImportedStore.getCredential(), undefined, 'a pre-index Codex CLI auth.json bundle is never used');
+  assertEqual((await rawImportedStore.listAccountKeys()).length, 0, 'a pre-index Codex CLI auth.json bundle is not migrated');
+  assertEqual(await rawImportedStore.removeCodexCliCredentials(), 1, 'a pre-index Codex CLI auth.json bundle is removed');
+  assertEqual(rawImportedSecrets.has('codexForCopilot.codexAuthBundle'), false, 'the pre-index bundle secret is deleted');
+
+  const legacyOAuthRecord = { schemaVersion: 2, source: 'extensionOAuth', revision: 'legacy-oauth', tokens: valid.tokens, lastRefreshAt: new Date().toISOString() };
+  const migratedOAuthSecrets = new Map([['codexForCopilot.codexAuthBundle', JSON.stringify(legacyOAuthRecord)]]);
+  const migratedOAuthStore = new auth.CodexSecretStore({
+    async get(key) { return migratedOAuthSecrets.get(key); },
+    async store(key, value) { migratedOAuthSecrets.set(key, value); },
+    async delete(key) { migratedOAuthSecrets.delete(key); }
+  });
+  assertEqual((await migratedOAuthStore.getCredential()).source, 'extensionOAuth', 'a pre-index extension sign-in migrates into the account index');
+  assertEqual(migratedOAuthSecrets.has('codexForCopilot.codexAuthBundle'), false, 'legacy single-key record is removed after migration');
 
   for (const failingKey of ['codexForCopilot.codexAuthAccount.acct_1', 'codexForCopilot.codexAuthAccounts']) {
     const migrationSecrets = new Map([
-      ['codexForCopilot.codexAuthBundle', JSON.stringify({ auth_mode: 'chatgpt', tokens: valid.tokens })]
+      ['codexForCopilot.codexAuthBundle', JSON.stringify(legacyOAuthRecord)]
     ]);
     const migrationStore = new auth.CodexSecretStore({
       async get(key) { return migrationSecrets.get(key); },
@@ -522,35 +493,51 @@ try {
     assertEqual(migrationSecrets.has('codexForCopilot.codexAuthBundle'), true, `legacy secret survives failed migration write for ${failingKey}`);
   }
 
-  const legacySecrets = new Map();
-  const legacySecretStorage = {
-    async get(key) { return legacySecrets.get(key); },
-    async store(key, value) { legacySecrets.set(key, value); },
-    async delete(key) { legacySecrets.delete(key); }
-  };
-  const legacyStore = new auth.CodexSecretStore(legacySecretStorage);
-  const legacyManager = new auth.CodexAuthManager(
-    legacyStore,
-    () => ({ async withLock(callback) { return callback(); } }),
-    { async refresh() { throw new Error('legacy snapshots must not refresh'); }, async revoke() {} }
-  );
-  await legacyManager.importAuthJson(JSON.stringify({
-    auth_mode: 'chatgpt',
-    tokens: { id_token: futureToken, access_token: futureToken, refresh_token: 'fresh-import-token' }
-  }));
-  await legacyStore.setLegacyCredential({
-    schemaVersion: 2,
-    source: 'legacyCodexFile',
-    revision: 'legacy',
-    accessToken: futureToken,
-    accountId: 'legacy-acct',
-    loadedAt: new Date().toISOString()
+  // Accounts imported from the Codex CLI's auth.json, or loaded from it, are deleted without revocation.
+  const cliSecrets = new Map();
+  const cliStore = new auth.CodexSecretStore({
+    async get(key) { return cliSecrets.get(key); },
+    async store(key, value) { cliSecrets.set(key, value); },
+    async delete(key) { cliSecrets.delete(key); }
   });
-  await legacyManager.switchAccount('legacy-acct');
-  const legacySnapshot = await legacyManager.getCredentialSnapshot();
-  assertEqual(legacySnapshot.source, 'legacyCodexFile', 'stored legacy access-token snapshots remain identifiable');
-  assertEqual(legacySnapshot.refreshable, false, 'stored legacy access-token snapshots stay non-refreshable');
-  legacyManager.dispose();
+  let cliRevokeCalls = 0;
+  let cliRefreshCalls = 0;
+  const cliManager = new auth.CodexAuthManager(
+    cliStore,
+    () => ({ async withLock(callback) { return callback(); } }),
+    {
+      async refresh() { cliRefreshCalls += 1; throw new Error('Codex CLI credentials must not refresh'); },
+      async revoke() { cliRevokeCalls += 1; }
+    }
+  );
+  const ownKey = await cliManager.completeSignIn(accountTokens('own-user', 'own-workspace', 'own@example.com', futureToken));
+  const cliIndex = JSON.parse(cliSecrets.get('codexForCopilot.codexAuthAccounts'));
+  cliSecrets.set('codexForCopilot.codexAuthAccount.imported', JSON.stringify({ schemaVersion: 2, source: 'importedAuthJson', revision: 'imported', tokens: accountTokens('cli-user', 'cli-workspace', 'cli@example.com', futureToken), lastRefreshAt: new Date().toISOString() }));
+  cliSecrets.set('codexForCopilot.codexAuthAccount.legacy-acct', JSON.stringify({ schemaVersion: 2, source: 'legacyCodexFile', revision: 'legacy', accessToken: futureToken, accountId: 'legacy-acct', loadedAt: new Date().toISOString() }));
+  cliSecrets.set('codexForCopilot.codexAuthAccounts', JSON.stringify({ accountKeys: ['dangling', ...cliIndex.accountKeys, 'imported', 'legacy-acct'], activeAccountKey: 'imported' }));
+  cliSecrets.set('codexForCopilot.codexActiveAccount', 'imported');
+  // Before removal runs (or if it fails), a Codex CLI record must not stay active and block the
+  // extension's own sign-in: the first usable account takes over, skipping entries without one.
+  assertEqual(await cliManager.getActiveAccountKey(), ownKey, 'an active Codex CLI account yields to the extension sign-in');
+  const preRemovalSnapshot = await cliManager.getCredentialSnapshot();
+  assertEqual(preRemovalSnapshot.source, 'extensionOAuth', 'the extension sign-in keeps working before Codex CLI credentials are removed');
+  assertEqual(preRemovalSnapshot.accountKey, ownKey, 'requests use the extension sign-in, never the Codex CLI account');
+  await assertRejects(() => cliManager.switchAccount('imported'), 'a Codex CLI account cannot be made active');
+  assertEqual(await cliManager.getActiveAccountKey(), ownKey, 'a refused switch keeps the extension sign-in active');
+  assertEqual((await cliManager.listAccounts()).map((account) => account.accountKey).join(','), ownKey, 'Codex CLI accounts are not listed');
+  const cliEvents = [];
+  cliManager.onDidChangeAuth((event) => cliEvents.push(event.reason));
+  assertEqual(await cliManager.removeCodexCliCredentials(), 2, 'imported and file-loaded Codex CLI accounts are removed');
+  assertEqual(await cliManager.removeCodexCliCredentials(), 0, 'removal runs only once');
+  assertEqual(cliSecrets.has('codexForCopilot.codexAuthAccount.imported'), false, 'the imported Codex CLI credential is deleted');
+  assertEqual(cliSecrets.has('codexForCopilot.codexAuthAccount.legacy-acct'), false, 'the file-loaded Codex CLI credential is deleted');
+  assertEqual(JSON.parse(cliSecrets.get('codexForCopilot.codexAuthAccounts')).accountKeys.join(','), ownKey, 'only the extension sign-in stays in the account index, without entries that have no credential');
+  assertEqual(await cliManager.getActiveAccountKey(), ownKey, 'the extension sign-in becomes the active account');
+  assertEqual((await cliManager.getCredentialSnapshot()).source, 'extensionOAuth', 'the remaining account keeps working');
+  assertEqual(cliRevokeCalls, 0, 'Codex CLI tokens are never revoked, so the Codex CLI stays signed in');
+  assertEqual(cliRefreshCalls, 0, 'Codex CLI tokens are never refreshed');
+  assertEqual(cliEvents.join(','), 'signedOut', 'removal tells VS Code the sessions changed');
+  cliManager.dispose();
 
   const lock = new auth.CodexAuthLock({ fsPath: join(tempDir, 'refresh.lock') });
   let activeLocks = 0;
@@ -615,7 +602,8 @@ try {
   assertEqual(JSON.stringify(seenAuth), JSON.stringify(['Bearer legacy-old-token', 'Bearer legacy-new-token']), 'legacy retry uses the refreshed pinned token');
   globalThis.fetch = nativeFetch;
 
-  // ChatGPT credentials only reach the official host or a loopback mock.
+  // Requests may attach ChatGPT credentials only for the official host or a loopback mock
+  // (getApiCredentials offers the token to a loopback endpoint only in Test mode).
   for (const endpoint of [
     'https://chatgpt.com/backend-api/codex/responses',
     'https://CHATGPT.com:443/backend-api/wham/usage',
@@ -674,16 +662,47 @@ try {
   configValues.set('credentialsSource', 'codexAuth');
   assertEqual(await auth.getApiCredentials(credentialContext, credentialManager), undefined, 'the codexAuth source withholds ChatGPT credentials from a non-ChatGPT endpoint');
   assertEqual(auth.missingCredentialsMessage('https://attacker.example/backend-api/codex/responses').includes('https://attacker.example'), true, 'the missing-credentials message names the refused endpoint');
+  // A user-configured loopback relay is a custom endpoint: it never receives the signed-in token.
   configValues.set('baseURL', 'http://127.0.0.1:9999/backend-api/codex/responses');
-  assertEqual((await auth.getApiCredentials(credentialContext, credentialManager)).kind, 'codexAccessToken', 'a loopback mock keeps ChatGPT credentials');
+  configValues.set('credentialsSource', 'auto');
+  const relayFallback = await auth.getApiCredentials(credentialContext, credentialManager);
+  assertEqual(relayFallback.kind, 'openaiApiKey', 'a loopback relay falls back to the saved API key');
+  assertEqual(relayFallback.apiKey, 'sk-saved-key', 'a loopback relay never receives the signed-in ChatGPT token');
+  configValues.set('credentialsSource', 'codexAuth');
+  assertEqual(await auth.getApiCredentials(credentialContext, credentialManager), undefined, 'the codexAuth source withholds ChatGPT credentials from a loopback relay');
+  assertEqual(
+    auth.missingCredentialsMessage('http://127.0.0.1:9999/backend-api/codex/responses', 'codexAuth').includes('http://127.0.0.1:9999'),
+    true,
+    'the missing-credentials message names a refused loopback relay instead of asking to sign in'
+  );
+  const testModeContext = { ...credentialContext, extensionMode: 3 };
+  assertEqual((await auth.getApiCredentials(testModeContext, credentialManager)).apiKey, 'chatgpt-token', 'a loopback mock receives the signed-in token only in Test mode');
   configValues.clear();
+  for (const endpoint of [
+    'https://chatgpt.com/backend-api/codex/responses',
+    'wss://chatgpt.com/backend-api/codex/responses',
+    new URL('https://chatgpt.com/backend-api/codex/models')
+  ]) {
+    assertEqual(auth.isOfficialChatGptEndpoint(endpoint), true, `${String(endpoint)} is the official ChatGPT backend`);
+  }
+  for (const endpoint of [
+    'http://127.0.0.1:8080/backend-api/codex/responses',
+    'http://localhost/backend-api/codex',
+    'http://[::1]:9000/backend-api/codex',
+    'http://chatgpt.com/backend-api/codex/responses',
+    'https://user:secret@chatgpt.com/backend-api/codex',
+    'https://chatgpt.com:8443/backend-api/codex',
+    undefined
+  ]) {
+    assertEqual(auth.isOfficialChatGptEndpoint(endpoint), false, `${String(endpoint)} is not the official ChatGPT backend`);
+  }
   assertEqual(
     auth.missingCredentialsMessage('https://attacker.example/backend-api/codex/responses', 'secretStorage').includes('Codex: Set API Key'),
     true,
     'the secretStorage source asks for an API key'
   );
   // The codexAuth source never reads a saved API key, so its messages must not offer one on its own.
-  for (const endpoint of ['https://attacker.example/backend-api/codex/responses']) {
+  for (const endpoint of ['https://attacker.example/backend-api/codex/responses', auth.DEFAULT_CODEX_BASE_URL]) {
     const codexAuthMessage = auth.missingCredentialsMessage(endpoint, 'codexAuth');
     assertEqual(
       codexAuthMessage.includes('set codexModelProvider.credentialsSource to "auto" and save an API key'),
@@ -717,7 +736,14 @@ try {
     assertEqual(auth.isChatGptCredentialEndpoint(endpoint), false, `ChatGPT credentials are refused for ${String(endpoint.url ?? endpoint)}`);
   }
 
-  // An OPENAI_API_KEY imported from ~/.codex/auth.json is not a ChatGPT token and still reaches a custom endpoint.
+  for (const endpoint of ['http://127.0.0.1:9999/x', 'http://localhost/x', 'http://[::1]:9000/x', 'ws://127.0.0.1/x']) {
+    assertEqual(auth.isLoopbackCredentialEndpoint(endpoint), true, `${endpoint} is a loopback endpoint`);
+  }
+  for (const endpoint of ['http://127.0.0.1.evil.com/x', 'http://u:p@127.0.0.1/x', 'https://chatgpt.com/backend-api/codex', 'ftp://127.0.0.1/x', 42, undefined]) {
+    assertEqual(auth.isLoopbackCredentialEndpoint(endpoint), false, `${String(endpoint)} is not a loopback endpoint`);
+  }
+
+  // ~/.codex/auth.json only supplies an OPENAI_API_KEY; the Codex CLI ChatGPT tokens in it are never read.
   const fakeHome = join(tempDir, 'home');
   await mkdir(join(fakeHome, '.codex'), { recursive: true });
   await writeFile(join(fakeHome, '.codex', 'auth.json'), JSON.stringify({
@@ -734,8 +760,27 @@ try {
     assertEqual(authJsonApiKey?.kind, 'openaiApiKey', 'auth.json OPENAI_API_KEY is still used for a custom endpoint');
     assertEqual(authJsonApiKey?.apiKey, 'sk-auth-json-key', 'the custom endpoint receives the API key, not the auth.json ChatGPT token');
     configValues.clear();
-    const authJsonToken = await auth.getApiCredentials(emptySecrets, undefined);
-    assertEqual(authJsonToken?.kind, 'codexAccessToken', 'the default endpoint prefers the auth.json ChatGPT token');
+    const defaultEndpointCredentials = await auth.getApiCredentials(emptySecrets, undefined);
+    assertEqual(defaultEndpointCredentials?.kind, 'openaiApiKey', 'the default endpoint never uses the Codex CLI ChatGPT token from auth.json');
+    assertEqual(defaultEndpointCredentials?.apiKey, 'sk-auth-json-key', 'the default endpoint uses the auth.json OPENAI_API_KEY');
+    configValues.set('baseURL', 'http://127.0.0.1:9999/backend-api/codex/responses');
+    const testModeSecrets = { ...emptySecrets, extensionMode: 3 };
+    assertEqual((await auth.getApiCredentials(testModeSecrets, undefined))?.apiKey, 'sk-auth-json-key', 'even the extension tests never read the Codex CLI access token');
+    process.env[auth.TEST_ACCESS_TOKEN_ENV] = 'test-access-token';
+    const relayCredentials = await auth.getApiCredentials(emptySecrets, undefined);
+    assertEqual(relayCredentials?.apiKey, 'sk-auth-json-key', 'a user-configured loopback relay never receives the test access token');
+    const loopbackCredentials = await auth.getApiCredentials(testModeSecrets, undefined);
+    assertEqual(loopbackCredentials?.kind, 'codexAccessToken', 'the Extension Host test token is used against a loopback mock');
+    assertEqual(loopbackCredentials?.apiKey, 'test-access-token', 'the Extension Host test token comes from its variable');
+    configValues.clear();
+    assertEqual((await auth.getApiCredentials(testModeSecrets, undefined))?.kind, 'openaiApiKey', 'test mode alone never sends the test access token to OpenAI');
+    delete process.env[auth.TEST_ACCESS_TOKEN_ENV];
+
+    await writeFile(join(fakeHome, '.codex', 'auth.json'), JSON.stringify({
+      tokens: { access_token: 'auth-json-chatgpt-token', account_id: 'acct_json' }
+    }));
+    configValues.clear();
+    assertEqual(await auth.getApiCredentials(emptySecrets, undefined), undefined, 'Codex CLI ChatGPT tokens alone never become credentials for OpenAI');
   } finally {
     configValues.clear();
     for (const [key, value] of Object.entries(savedHome)) {
@@ -860,25 +905,6 @@ try {
   assertEqual(unavailableError instanceof auth.LoopbackUnavailableError, true, 'incompatible forwarding is eligible for Device Code fallback');
   assertEqual(openedWithInvalidTunnel, false, 'no browser is opened for an unusable remote callback');
 
-  const localFile = auth.pickLocalAuthJson();
-  let selectFile;
-  const localJson = '{"tokens":{"access_token":"test-local-file"}}';
-  const input = {
-    files: [{ text: async () => localJson }],
-    addEventListener: (_event, handler) => { selectFile = handler; }
-  };
-  assertEqual(localFilePanel.options.localResourceRoots.length, 0, 'import panel cannot load workspace files');
-  const script = localFilePanel.webview.html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
-  runInNewContext(script, {
-    document: { getElementById: (id) => id === 'credentials' ? input : {} },
-    acquireVsCodeApi: () => ({ postMessage: localFilePanel.webview.send })
-  });
-  await selectFile();
-  assertEqual(await localFile, localJson, 'client-side file picker passes exact JSON to the extension host');
-  const cancelledFile = auth.pickLocalAuthJson();
-  localFilePanel.dispose();
-  assertEqual(await cancelledFile, undefined, 'closing the local picker cancels without importing');
-
   const device = { device_auth_id: 'device', user_code: 'CODE', verification_uri: 'https://auth.openai.com/codex/device', interval: 5 };
   let dismissDevicePrompt;
   onInformationMessage = () => new Promise((resolve) => { dismissDevicePrompt = resolve; });
@@ -982,7 +1008,7 @@ try {
   await assertRejects(() => authenticationProvider.createSession(['unsupported-scope'], {}), 'unsupported authentication scope rejected');
   authenticationProvider.dispose();
 
-  console.log('Smoke test passed: multi-owner auth import, PKCE, loopback completion, JWT parsing, refresh decisions, 401 retry, and VS Code authentication sessions are correct.');
+  console.log('Smoke test passed: multi-owner sign-in, Codex CLI credential removal, PKCE, loopback completion, JWT parsing, refresh decisions, 401 retry, and VS Code authentication sessions are correct.');
 } finally {
   Module._load = moduleLoad;
   await rm(tempDir, { recursive: true, force: true });
@@ -992,11 +1018,7 @@ function jwt(payload) {
   return ['header', Buffer.from(JSON.stringify(payload)).toString('base64url'), 'signature'].join('.');
 }
 
-function authJsonFor(userId, accountId, email, accessToken) {
-  return JSON.stringify({ auth_mode: 'chatgpt', tokens: authJsonTokens(userId, accountId, email, accessToken) });
-}
-
-function authJsonTokens(userId, accountId, email, accessToken) {
+function accountTokens(userId, accountId, email, accessToken) {
   return {
     id_token: jwt({
       'https://api.openai.com/auth': { chatgpt_user_id: userId, chatgpt_account_id: accountId },
@@ -1008,7 +1030,7 @@ function authJsonTokens(userId, accountId, email, accessToken) {
   };
 }
 
-function createImportedManager(authApi, secrets) {
+function createSignedInManager(authApi, secrets) {
   return new authApi.CodexAuthManager(
     new authApi.CodexSecretStore({
       async get(key) { return secrets.get(key); },
@@ -1024,15 +1046,6 @@ function assertEqual(actual, expected, label) {
   if (actual !== expected) {
     throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   }
-}
-
-function assertThrows(fn, label) {
-  try {
-    fn();
-  } catch {
-    return;
-  }
-  throw new Error(`${label}: expected throw`);
 }
 
 async function assertRejects(fn, label) {

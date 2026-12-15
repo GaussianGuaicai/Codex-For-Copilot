@@ -59,7 +59,7 @@ export async function fetchCodexAccountUsage(options: {
   clientIdentity?: ResolvedRequestIdentity;
 }): Promise<CodexAccountUsageSnapshot> {
   if (options.credentials.kind !== 'codexAccessToken') {
-    throw new Error('Codex account usage can only be queried with ~/.codex/auth.json access token credentials.');
+    throw new Error('Codex account usage can only be queried with ChatGPT sign-in credentials.');
   }
 
   const errors: string[] = [];
