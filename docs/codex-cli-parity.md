@@ -69,13 +69,19 @@ opt-in for HTTPS-compatible gateways.
 `codexModelProvider.requestIdentityProfile` defaults to `extension`, preserving
 the existing `codex-for-copilot` originator, extension User-Agent/version,
 `agent_name`, and source. `neutral` removes those branding fields without
-removing protocol identity or Turn State. `codexCliCompatible` projects the
-pinned upstream declaration (`originator=codex_cli_rs` and an upstream-shaped
-User-Agent containing Codex `0.153.2`, OS, architecture, and detected terminal),
-and the root CLI agent path (`agent_name=/root`), but sends no invented `version`
-or `source`. `custom` uses only
+removing protocol identity or Turn State. `custom` uses only
 validated configured identity fields. Its values are printable ASCII and are
 bounded to 128 bytes, except User-Agent, which is bounded to 512 bytes.
+
+The extension never declares itself as an OpenAI first-party client. There is no
+Codex CLI identity profile, and a stored `codexCliCompatible` value falls back
+to `extension`. Custom identity fields, `headerOverrides` for `originator` and
+`User-Agent`, and `agent_name` metadata overrides (including a replacement
+`x-codex-turn-metadata` value) are ignored when they name a Codex, OpenAI, or
+ChatGPT client (a leading word or `product/version` token starting with `codex`,
+`openai`, or `chatgpt` other than `codex-for-copilot`) or a Codex agent path
+such as `/root`. A replacement `x-codex-turn-metadata` value must be a JSON
+object. This holds even with `allowUnsafeProtocolOverrides`.
 
 Useful orthogonal combinations include:
 
@@ -83,13 +89,11 @@ Useful orthogonal combinations include:
 | --- | --- |
 | `auto + extension` | Current default behavior |
 | `auto + neutral` | Codex protocol without extension branding |
-| `auto + codexCliCompatible` | Codex protocol with the pinned CLI-compatible declaration |
 | `custom + custom` | Explicit HTTPS gateway with a custom declaration |
 | `minimal + neutral` | Minimal Responses protocol without branding |
 
-Contradictory-looking combinations are allowed. For example,
-`minimal + codexCliCompatible` does not turn Codex protocol fields back on; the
-identity selection has no authority over protocol semantics.
+The identity selection has no authority over protocol semantics. For example,
+`minimal + custom` never turns Codex protocol fields back on.
 
 Overrides are applied to the canonical snapshot before the body/header
 projections are created. Safe mode accepts extra metadata and non-protected

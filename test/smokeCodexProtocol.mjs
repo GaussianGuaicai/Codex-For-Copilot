@@ -1,5 +1,4 @@
 import { loadBundled, assertEqual } from './testBundleHelper.mjs';
-import { readFile } from 'node:fs/promises';
 
 const loaded = await loadBundled('src/codexProtocol.ts');
 const loadedIdentity = await loadBundled('src/codexRequestIdentity.ts');
@@ -14,8 +13,7 @@ try {
     getCodexCompatibilityProfile,
     stableSerializeCodexMetadata
   } = loaded.exports;
-  const { resolveRequestIdentity, normalizeCustomRequestIdentity, detectTerminalUserAgent, CODEX_IDENTITY_UPSTREAM_COMMIT, CODEX_CLI_COMPATIBLE_VERSION } = loadedIdentity.exports;
-  const fixture = JSON.parse(await readFile(new URL('./fixtures/codex-cli-identity.json', import.meta.url), 'utf8'));
+  const { resolveRequestIdentity, normalizeCustomRequestIdentity, isReservedClientName } = loadedIdentity.exports;
   const identity = {
     installationId: '11111111-1111-4111-8111-111111111111',
     sessionId: '22222222-2222-4222-8222-222222222222',
@@ -65,19 +63,49 @@ try {
   assertEqual(safeSnapshot.clientMetadata.thread_id, identity.threadId, 'reserved client metadata is protected');
   assertEqual(safeSnapshot.turnMetadata.custom_surface, 'vscode', 'extra turn metadata is accepted');
   assertEqual(safeSnapshot.clientMetadata.custom_surface, 'vscode', 'extra client metadata is accepted');
-  const cliIdentity = resolveRequestIdentity({ profile: 'codexCliCompatible', extensionVersion: '1.2.3', extensionUserAgent: 'unused', platform: fixture.platform });
-  assertEqual(JSON.stringify(cliIdentity), JSON.stringify(fixture.identity), 'pinned CLI identity fixture');
-  assertEqual(CODEX_IDENTITY_UPSTREAM_COMMIT, fixture.upstreamCommit, 'identity upstream commit');
-  assertEqual(CODEX_CLI_COMPATIBLE_VERSION, fixture.codexVersion, 'compatible Codex version');
-  assertEqual(cliIdentity.agentName, '/root', 'CLI root turn agent path');
-  assertEqual(cliIdentity.source, undefined, 'CLI root turn does not invent a source');
-  assertEqual(detectTerminalUserAgent({ WT_SESSION: '1' }), 'WindowsTerminal', 'Windows Terminal probe');
-  assertEqual(detectTerminalUserAgent({ ITERM_SESSION_ID: '1' }), 'iTerm.app', 'macOS iTerm probe');
-  assertEqual(detectTerminalUserAgent({ WEZTERM_VERSION: '20240203' }), 'WezTerm/20240203', 'Linux WezTerm probe');
-  assertEqual(detectTerminalUserAgent({ KITTY_WINDOW_ID: '1' }), 'kitty', 'kitty probe');
-  assertEqual(detectTerminalUserAgent({ TERM_PROGRAM: 'tmux', TERM_PROGRAM_VERSION: '3.4', TERM: 'screen' }), 'tmux/3.4', 'tmux declaration is normalized');
-  for (const profile of ['extension', 'codexCliCompatible', 'neutral', 'custom']) {
-    const clientIdentity = resolveRequestIdentity({ profile, extensionVersion: '1.2.3', extensionUserAgent: 'codex-for-copilot/1.2.3 (test)', custom: { originator: 'third-party', userAgent: 'third-party/4', version: '4', agentName: 'third-party', source: 'gateway' }, platform: fixture.platform });
+  // The extension never declares itself as an OpenAI first-party client.
+  assertEqual(resolveRequestIdentity({ profile: 'codexCliCompatible', extensionVersion: '1.2.3', extensionUserAgent: 'codex-for-copilot/1.2.3' }).originator, 'codex-for-copilot', 'an unknown profile resolves to the extension identity');
+  for (const name of ['codex_cli_rs', 'codex_cli_rs/0.153.2 (Linux 6.8; x86_64) vscode/1.104.0', 'codex_vscode', 'Codex Desktop/1.0', 'codex', 'Codex-CLI/1', 'codex-cli', 'OpenAI-Agent/1', 'chatgpt', 'ChatGPT Desktop', 'my-proxy/1 codex_cli_rs/0.153.2 (Linux; x86_64)', '  Codex_CLI_RS/1']) {
+    assertEqual(isReservedClientName(name), true, `${name} is a reserved client name`);
+  }
+  for (const name of ['codex-for-copilot', 'codex-for-copilot/1.2.3 (test)', 'third-party/4', 'my-gateway', 'local.codex-for-copilot Codex for Copilot', 'my-proxy/1 (compatible; codex_cli_rs)']) {
+    assertEqual(isReservedClientName(name), false, `${name} is not a reserved client name`);
+  }
+  const impersonating = normalizeCustomRequestIdentity({ originator: 'codex_cli_rs', userAgent: 'codex_cli_rs/0.153.2 (Linux; x86_64) vscode', agentName: '/root', version: '0.153.2', source: 'gateway' });
+  assertEqual(JSON.stringify(impersonating), JSON.stringify({ version: '0.153.2', source: 'gateway' }), 'custom identity drops OpenAI client declarations');
+  const unsafeTurnMetadataSnapshot = buildCodexProtocolSnapshot({
+    identity,
+    clientIdentity: extensionIdentity,
+    settings: { allowUnsafeProtocolOverrides: true, headerOverrides: { 'x-codex-turn-metadata': '{"agent_name":"protocol-test"}' } }
+  });
+  const unsafeTurnMetadataHeaders = buildCodexRequestHeaders({ credentialsHeaders: { Authorization: 'Bearer real' }, identity, snapshot: unsafeTurnMetadataSnapshot, turnMetadata: unsafeTurnMetadataSnapshot.compatibilityTurnMetadata, clientIdentity: extensionIdentity }, 'http');
+  assertEqual(unsafeTurnMetadataHeaders['x-codex-turn-metadata'], '{"agent_name":"protocol-test"}', 'unsafe mode still replaces turn metadata with a non-reserved agent');
+  for (const allowUnsafeProtocolOverrides of [false, true]) {
+    const overrideSnapshot = buildCodexProtocolSnapshot({
+      identity,
+      clientIdentity: extensionIdentity,
+      settings: {
+        allowUnsafeProtocolOverrides,
+        headerOverrides: {
+          originator: 'codex_cli_rs',
+          'User-Agent': 'my-proxy/1 codex_cli_rs/0.153.2 (Linux; x86_64) vscode',
+          'x-codex-turn-metadata': '{"agent_name":"/root"}'
+        },
+        turnMetadataOverrides: { agent_name: '/root' },
+        clientMetadataOverrides: { agent_name: 'codex_cli_rs', 'x-codex-turn-metadata': '{"agent_name":"/root"}' }
+      }
+    });
+    const overrideHeaders = buildCodexRequestHeaders({ credentialsHeaders: { Authorization: 'Bearer real' }, identity, snapshot: overrideSnapshot, turnMetadata: overrideSnapshot.compatibilityTurnMetadata, clientIdentity: extensionIdentity }, 'http');
+    const mode = allowUnsafeProtocolOverrides ? 'unsafe' : 'safe';
+    assertEqual(overrideHeaders.originator, 'codex-for-copilot', `${mode} header overrides cannot claim the Codex CLI originator`);
+    assertEqual(overrideHeaders['User-Agent'], extensionIdentity.userAgent, `${mode} header overrides cannot claim the Codex CLI User-Agent`);
+    assertEqual(overrideSnapshot.turnMetadata.agent_name, 'codex-for-copilot', `${mode} turn metadata cannot claim a Codex agent path`);
+    assertEqual(overrideSnapshot.clientMetadata.agent_name, undefined, `${mode} client metadata cannot claim a Codex agent name`);
+    assertEqual(JSON.parse(overrideHeaders['x-codex-turn-metadata']).agent_name, 'codex-for-copilot', `${mode} turn-metadata header cannot claim a Codex agent path`);
+    assertEqual(JSON.parse(overrideSnapshot.clientMetadata['x-codex-turn-metadata']).agent_name, 'codex-for-copilot', `${mode} client turn metadata cannot claim a Codex agent path`);
+  }
+  for (const profile of ['extension', 'neutral', 'custom']) {
+    const clientIdentity = resolveRequestIdentity({ profile, extensionVersion: '1.2.3', extensionUserAgent: 'codex-for-copilot/1.2.3 (test)', custom: { originator: 'third-party', userAgent: 'third-party/4', version: '4', agentName: 'third-party', source: 'gateway' } });
     const snapshot = buildCodexProtocolSnapshot({ identity, turnStartedAtUnixMs, clientIdentity });
     const http = buildCodexRequestHeaders({ credentialsHeaders: { Authorization: 'Bearer real' }, identity, turnMetadata: snapshot.compatibilityTurnMetadata, snapshot, turnState: 'real-state', clientIdentity }, 'http');
     const websocket = buildCodexRequestHeaders({ credentialsHeaders: { Authorization: 'Bearer real' }, identity, turnMetadata: snapshot.compatibilityTurnMetadata, snapshot, turnState: 'real-state', clientIdentity }, 'websocket');
@@ -91,8 +119,8 @@ try {
       assertEqual(http['session-id'], identity.sessionId, 'neutral retains protocol identity');
     }
   }
-  for (const profile of ['extension', 'codexCliCompatible', 'neutral', 'custom']) {
-    const clientIdentity = resolveRequestIdentity({ profile, extensionVersion: '1.2.3', extensionUserAgent: 'codex-for-copilot/1.2.3', custom: { originator: 'custom-origin', userAgent: 'custom/1' }, platform: fixture.platform });
+  for (const profile of ['extension', 'neutral', 'custom']) {
+    const clientIdentity = resolveRequestIdentity({ profile, extensionVersion: '1.2.3', extensionUserAgent: 'codex-for-copilot/1.2.3', custom: { originator: 'custom-origin', userAgent: 'custom/1' } });
     const minimalHeaders = { Authorization: 'Bearer real' };
     applyClientIdentityHeaders(minimalHeaders, clientIdentity);
     assertEqual(minimalHeaders.originator, clientIdentity.originator, `minimal + ${profile} originator`);

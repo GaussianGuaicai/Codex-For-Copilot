@@ -121,7 +121,8 @@ function normalizeEffectiveContextWindowPercent(value: unknown): number | undefi
 }
 
 function normalizeRequestIdentityProfile(value: unknown): CodexRequestIdentityProfile {
-  return value === 'codexCliCompatible' || value === 'neutral' || value === 'custom' ? value : 'extension';
+  // A stored value of the removed 'codexCliCompatible' profile falls back to 'extension'.
+  return value === 'neutral' || value === 'custom' ? value : 'extension';
 }
 
 function normalizeProtocolProfile(value: unknown): CodexProtocolProfileName {

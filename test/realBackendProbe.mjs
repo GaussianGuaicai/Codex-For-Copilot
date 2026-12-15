@@ -15,7 +15,7 @@ const requestedTransport = process.env.CODEX_TEST_TRANSPORT === 'websocket'
   : process.env.CODEX_TEST_TRANSPORT === 'auto'
     ? 'auto'
     : 'http';
-const requestedIdentityProfile = ['extension', 'codexCliCompatible', 'neutral', 'custom'].includes(process.env.CODEX_TEST_REQUEST_IDENTITY)
+const requestedIdentityProfile = ['extension', 'neutral', 'custom'].includes(process.env.CODEX_TEST_REQUEST_IDENTITY)
   ? process.env.CODEX_TEST_REQUEST_IDENTITY
   : 'extension';
 const runContinuationProbe = process.env.CODEX_TEST_CONTINUATION === '1';

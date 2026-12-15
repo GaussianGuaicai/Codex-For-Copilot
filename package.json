@@ -395,13 +395,11 @@
           "default": "extension",
           "enum": [
             "extension",
-            "codexCliCompatible",
             "neutral",
             "custom"
           ],
           "enumDescriptions": [
             "Identify requests as Codex For Copilot.",
-            "Use a client identity compatible with the pinned Codex CLI protocol baseline.",
             "Do not add Codex For Copilot branding while preserving required Codex protocol fields.",
             "Use the configured custom client identity."
           ],
@@ -434,7 +432,7 @@
             }
           },
           "additionalProperties": false,
-          "description": "Validated client identity fields used only by the custom request identity profile."
+          "description": "Validated client identity fields used only by the custom request identity profile. Values that claim an OpenAI client (Codex, ChatGPT, or OpenAI product names, or Codex agent paths) are ignored."
         },
         "codexModelProvider.headerOverrides": {
           "type": "object",
@@ -443,7 +441,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Additional or replacement request headers. Authentication, transport invariants, and Turn State are always protected; generated identity headers require unsafe overrides.",
+          "description": "Additional or replacement request headers. Authentication, transport invariants, and Turn State are always protected; generated identity headers require unsafe overrides. originator and User-Agent values that claim an OpenAI client are always ignored.",
           "tags": [
             "advanced"
           ]

@@ -1,8 +1,9 @@
 import type { ApiCredentials } from './secrets';
 import type { CodexToolPlan } from './nativeToolSearch/nativeToolTypes';
 import {
-  CODEX_CLI_COMPATIBLE_VERSION,
   CODEX_IDENTITY_UPSTREAM_COMMIT,
+  isReservedAgentName,
+  isReservedClientName,
   type ResolvedRequestIdentity
 } from './codexRequestIdentity';
 
@@ -101,10 +102,8 @@ export interface CodexProtocolSnapshot {
 export interface CodexEffectiveProtocolDiagnostic {
   profile: CodexProtocolProfileName;
   requestIdentityProfile: ResolvedRequestIdentity['profile'];
-  identityBaseline: { upstreamCommit: string; compatibleCodexVersion: string };
+  identityBaseline: { upstreamCommit: string };
   clientIdentity: ResolvedRequestIdentity;
-  compatibilityIdentityOnly: boolean;
-  compatibilityNotice?: string;
   headers?: Record<string, string>;
   clientMetadata: Record<string, string>;
   turnMetadata: Record<string, unknown>;
@@ -395,7 +394,9 @@ function mergeMetadataOverrides(
   allowUnsafe: boolean
 ): CodexTurnMetadata {
   const accepted = Object.fromEntries(Object.entries(overrides)
-    .filter(([key, value]) => isValidExtraMetadata(key, value) && (allowUnsafe || !RESERVED_METADATA_KEYS.has(key)))
+    .filter(([key, value]) => isValidExtraMetadata(key, value)
+      && (allowUnsafe || !RESERVED_METADATA_KEYS.has(key))
+      && !isImpersonatingMetadata(key, value))
     .slice(0, 16));
   return { ...generated, ...accepted } as CodexTurnMetadata;
 }
@@ -406,9 +407,41 @@ function mergeClientMetadataOverrides(
   allowUnsafe: boolean
 ): Record<string, string> {
   const accepted = Object.fromEntries(Object.entries(overrides)
-    .filter(([key, value]) => isValidExtraMetadata(key, value) && (allowUnsafe || !RESERVED_METADATA_KEYS.has(key)))
+    .filter(([key, value]) => isValidExtraMetadata(key, value)
+      && (allowUnsafe || !RESERVED_METADATA_KEYS.has(key))
+      && !isImpersonatingMetadata(key, value))
     .slice(0, 16));
   return { ...generated, ...accepted };
+}
+
+/** Overrides may never make a request claim to come from an OpenAI first-party client. */
+function isImpersonatingMetadata(key: string, value: unknown): boolean {
+  if (key === 'agent_name') {
+    return typeof value === 'string' && isReservedAgentName(value);
+  }
+  return key.toLowerCase() === CodexHeader.turnMetadata && typeof value === 'string' && isImpersonatingTurnMetadata(value);
+}
+
+function isImpersonatingHeader(normalizedName: string, value: string): boolean {
+  if (normalizedName === CodexHeader.turnMetadata) {
+    return isImpersonatingTurnMetadata(value);
+  }
+  return (normalizedName === 'originator' || normalizedName === 'user-agent') && isReservedClientName(value);
+}
+
+/** A replacement turn-metadata blob is accepted only when its agent_name can be verified. */
+function isImpersonatingTurnMetadata(serialized: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(serialized);
+  } catch {
+    return true;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return true;
+  }
+  const agentName = (parsed as Record<string, unknown>).agent_name;
+  return agentName !== undefined && (typeof agentName !== 'string' || isReservedAgentName(agentName));
 }
 
 function isValidExtraMetadata(key: string, value: unknown): boolean {
@@ -448,6 +481,7 @@ function applyHeaderOverrides(headers: Record<string, string>, settings: CodexPr
     if (!isValidHeaderName(name) || !isValidHeaderValue(value)
       || ALWAYS_PROTECTED_HEADERS.has(normalized)
       || normalized.startsWith('sec-websocket-')
+      || isImpersonatingHeader(normalized, value)
       || (!settings.allowUnsafeProtocolOverrides && SAFE_PROTECTED_HEADERS.has(normalized))) {
       continue;
     }
@@ -488,14 +522,9 @@ function createProtocolDiagnostic(snapshot: CodexProtocolSnapshot): CodexEffecti
     profile: snapshot.settings.profile,
     requestIdentityProfile: snapshot.clientIdentity.profile,
     identityBaseline: {
-      upstreamCommit: CODEX_IDENTITY_UPSTREAM_COMMIT,
-      compatibleCodexVersion: CODEX_CLI_COMPATIBLE_VERSION
+      upstreamCommit: CODEX_IDENTITY_UPSTREAM_COMMIT
     },
     clientIdentity: { ...snapshot.clientIdentity },
-    compatibilityIdentityOnly: snapshot.clientIdentity.profile === 'codexCliCompatible',
-    ...(snapshot.clientIdentity.profile === 'codexCliCompatible'
-      ? { compatibilityNotice: 'Compatibility identity only; does not provide Codex attestation.' }
-      : {}),
     clientMetadata: redactMetadataRecord(snapshot.clientMetadata),
     turnMetadata: redactObject(snapshot.turnMetadata) as Record<string, unknown>
   };
