@@ -28,6 +28,7 @@ interface PreconnectedConnection {
 
 const MAX_CONNECTIONS = 32;
 const CONNECTION_TTL_MS = 10 * 60 * 1000;
+const HTTP_FALLBACK_TTL_MS = 60 * 1000;
 const MAX_PRECONNECTIONS = 16;
 const PRECONNECTION_TTL_MS = 45 * 1000;
 
@@ -98,6 +99,9 @@ export class CodexConnectionManager {
   }
 
   markHttpFallback(scope: CodexConnectionScope): void {
+    if (this.isHttpFallback(scope)) {
+      return;
+    }
     this.httpFallbackSessions.set(this.sessionKey(scope), Date.now());
     this.closeThread(scope);
   }
@@ -190,8 +194,8 @@ export class CodexConnectionManager {
   }
 
   private evictCapabilities(): void {
-    const cutoff = Date.now() - CONNECTION_TTL_MS;
     for (const map of [this.httpFallbackSessions, this.prewarmDisabledSessions]) {
+      const cutoff = Date.now() - (map === this.httpFallbackSessions ? HTTP_FALLBACK_TTL_MS : CONNECTION_TTL_MS);
       for (const [key, updatedAt] of map) {
         if (updatedAt < cutoff) {
           map.delete(key);

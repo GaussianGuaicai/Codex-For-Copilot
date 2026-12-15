@@ -208,10 +208,10 @@ async function run() {
     await config.update('requestIdentityProfile', 'extension', vscode.ConfigurationTarget.Global);
     assert.strictEqual(config.get('includeHiddenModels'), true, 'Hidden-model opt-in was not effective before activation.');
 
-    await extension.activate();
-    assert(extension.isActive, 'Extension did not activate.');
+    assert.strictEqual(config.get('experimentalStatefulMarkers'), false, 'Stateful markers must default off.');
 
     const models = await vscode.lm.selectChatModels({ vendor: 'codex-for-copilot' });
+    assert(extension.isActive, 'Model selection did not activate the extension.');
     assert(modelDiscoveryRequestCount > 0, 'Model discovery did not reach the mock backend; verify isolated test credentials.');
     let model = models.find((candidate) => candidate.id === 'codex::gpt-5.4');
     assert(model, 'Hidden GPT-5.4 model was not selectable.');
@@ -256,6 +256,7 @@ async function run() {
     );
     const toolCalls = [];
     for await (const part of toolResponse.stream) {
+      assert.notStrictEqual(part.mimeType, 'stateful_marker', 'Default responses must not emit restart-unsafe markers.');
       if (part instanceof vscode.LanguageModelToolCallPart) {
         toolCalls.push(part);
       }

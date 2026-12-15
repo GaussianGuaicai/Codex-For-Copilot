@@ -260,7 +260,7 @@ try {
   );
 
   const branchContinuationMetrics = [];
-  await streamResponseText({
+  const branchRequest = {
     baseURL: `http://127.0.0.1:${port}/backend-api/codex/responses`,
     apiKey: 'test-token',
     headers: { 'ChatGPT-Account-ID': 'acct-test' },
@@ -287,7 +287,8 @@ try {
     token: createCancellationToken(),
     onTextDelta() {},
     onTransportMetrics: (metrics) => branchContinuationMetrics.push(metrics)
-  });
+  };
+  await streamResponseText(branchRequest);
 
   assertEqual(frames[4].previous_response_id, 'resp_final', 'projected branch continuation preserves previous response id');
   assertEqual(frames[4].input.length, 1, 'projected branch continuation keeps only appended input');
@@ -298,6 +299,13 @@ try {
     true,
     'projected branch continuation reports previous response use'
   );
+  const idleSocket = [...webSocketServer.clients][0];
+  const idleClosed = new Promise((resolve) => idleSocket.once('close', resolve));
+  idleSocket.send(JSON.stringify({ type: 'error', error: { code: 'connection_limit', message: 'Responses websocket connection limit reached (60 minutes).' } }));
+  await idleClosed;
+  const reconnectEvents = [];
+  await streamResponseText({ ...branchRequest, onWebSocketSession: (event) => reconnectEvents.push(event) });
+  assertEqual(reconnectEvents[0]?.reused, false, 'idle error forces a new connection');
   console.log('Smoke test passed: managed WebSocket handshake, prewarm, continuation, Turn State, and raw items are correct.');
 } finally {
   disposeReusableResponsesWebSockets();

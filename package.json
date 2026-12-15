@@ -18,8 +18,7 @@
     "Chat"
   ],
   "activationEvents": [
-    "onLanguageModelChatProvider:codex-for-copilot",
-    "onStartupFinished"
+    "*"
   ],
   "extensionKind": [
     "workspace",
@@ -272,6 +271,11 @@
             "Always use the Responses WebSocket path and surface any transport error directly."
           ],
           "description": "Transport policy used for Responses streaming requests."
+        },
+        "codexModelProvider.experimentalStatefulMarkers": {
+          "type": "boolean",
+          "default": false,
+          "description": "Experimentally allow callers to send only conversation deltas. Session continuation may fail after an extension host restart or window change. Disabled preserves caller-supplied history."
         },
         "codexModelProvider.websocketPrewarm": {
           "type": "string",

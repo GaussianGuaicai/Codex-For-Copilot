@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { performance } from 'node:perf_hooks';
 import { CodexAccountUsageStatusBar } from './accountUsageStatusBar';
 import { CodexModelProvider } from './provider';
 import { CodexAuthLock } from './auth/codexAuthLock';
@@ -21,7 +22,8 @@ import { getLastEffectiveCodexProtocol } from './codexProtocol';
 import { CodexIdentityManager } from './codexIdentity';
 import { registerWebSearchTool } from './hostedTools/webSearchTool';
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+export function activate(context: vscode.ExtensionContext): void {
+  const activationStartedAt = performance.now();
   const outputChannel = vscode.window.createOutputChannel('Codex Model Provider', { log: true });
   const logger = createCodexLogger(outputChannel, 'extension');
   logger.info('extension.activated', {
@@ -31,16 +33,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     architecture: process.arch,
     logLevel: outputChannel.logLevel
   });
-  try {
-    if (await migrateNativeToolSearchOptIn(context)) {
-      logger.info('native-tool-search.opt-in-migrated', { policy: 'auto' });
-    }
-  } catch (error) {
-    logger.warn('native-tool-search.opt-in-migration-failed', { error });
-    void vscode.window.showWarningMessage(
-      'Native Tool Search was previously enabled, but its opt-in setting could not be migrated. Run Codex: Enable Native Tool Search to try again.'
-    );
-  }
   const config = getProviderConfig();
   logger.debug('configuration.loaded', {
     baseURL: config.baseURL,
@@ -64,6 +56,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const authenticationProvider = new CodexAuthenticationProvider(authManager);
   const accountUsageStatusBar = new CodexAccountUsageStatusBar(context, logger.child('account-usage'), authManager);
   const provider = new CodexModelProvider(context, logger.child('provider'), undefined, accountUsageStatusBar, accountUsageStatusBar, authManager);
+  context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider('codex-for-copilot', provider));
+  logger.debug('extension.model-provider-registered', {
+    activationMs: Math.round(performance.now() - activationStartedAt)
+  });
   const webSearchIdentityManager = new CodexIdentityManager(context.globalState);
 
   context.subscriptions.push(authManager, authManager.onDidChangeAuth((event) => {
@@ -87,7 +83,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       authManager,
       createIdentity: () => webSearchIdentityManager.createThread()
     }),
-    vscode.lm.registerLanguageModelChatProvider('codex-for-copilot', provider),
     vscode.commands.registerCommand('codexModelProvider.openDebugLogs', () => {
       logger.debug('command.open-logs');
       outputChannel.show(true);
@@ -306,6 +301,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     })
   );
+  void migrateNativeToolSearchOptIn(context).then((migrated) => {
+    if (migrated) {
+      logger.info('native-tool-search.opt-in-migrated', { policy: 'auto' });
+    }
+  }).catch((error) => {
+    logger.warn('native-tool-search.opt-in-migration-failed', { error });
+    void vscode.window.showWarningMessage(
+      'Native Tool Search was previously enabled, but its opt-in setting could not be migrated. Run Codex: Enable Native Tool Search to try again.'
+    );
+  });
   void authManager.startPeriodicRefresh();
 }
 

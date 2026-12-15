@@ -32,6 +32,7 @@ export interface ProviderConfig {
   websocketPrewarm: 'auto' | 'enabled' | 'disabled';
   requestCompression: 'auto' | 'enabled' | 'disabled';
   enablePromptCacheKey: boolean;
+  experimentalStatefulMarkers: boolean;
   protocol: CodexProtocolSettings;
   requestIdentity: RequestIdentitySettings;
   nativeToolSearch: 'auto' | 'enabled' | 'disabled';
@@ -62,6 +63,7 @@ export function getProviderConfig(): ProviderConfig {
     websocketPrewarm: normalizeTriState(config.get('websocketPrewarm', 'auto')),
     requestCompression: normalizeTriState(config.get('requestCompression', 'auto')),
     enablePromptCacheKey: config.get('enablePromptCacheKey', false),
+    experimentalStatefulMarkers: config.get('experimentalStatefulMarkers', false),
     protocol: {
       profile: normalizeProtocolProfile(config.get('protocolProfile', 'auto')),
       headerOverrides: normalizeStringRecord(config.get('headerOverrides', {}), 32, 1024),
