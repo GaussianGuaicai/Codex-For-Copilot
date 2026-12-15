@@ -116,6 +116,28 @@ The channel follows VS Code's native log level. Use **Developer: Set Log Level..
 
 Logs never include prompt or instruction text, reasoning, tool arguments/results, credentials, cookies, or Turn State. They retain only safe counts, sizes, hashes, identifiers hashed for correlation, transport decisions, and redacted error metadata.
 
+### Your data
+
+The extension has no telemetry. It sends data only to OpenAI, or, with an API key, to the backend URL you configure. If you set a proxy (`http.proxy` or `HTTPS_PROXY`), requests go through it.
+
+Kept in VS Code's storage (not in your workspace):
+
+- Your ChatGPT sign-in tokens, in VS Code SecretStorage. The ID token among them includes your email address, ChatGPT user ID, account ID, and plan. The email names the account in VS Code (Accounts menu, account pickers, and the optional status-bar label); extensions you allow to use this sign-in see that name, never the tokens. The IDs tell accounts apart.
+- An API key saved with **Codex: Set API Key**, in SecretStorage. An `OPENAI_API_KEY` in `~/.codex/auth.json` stays in that file.
+- A random installation ID, in the extension's global state.
+
+**Codex for Copilot: Remove Codex Account** or **Codex for Copilot: Sign Out (All Accounts)** deletes the stored tokens and asks OpenAI to revoke them. **Codex: Clear API Key** deletes a saved key.
+
+Sent with each request:
+
+- Everything VS Code Chat passes to the model: your messages, instructions, attachments, tool definitions, and tool results, which can include file contents and command output.
+- The extension's name and version, your OS, CPU architecture, and VS Code and Node.js versions.
+- With ChatGPT sign-in: your ChatGPT account ID, the installation ID, random IDs for the window, conversation, and turn, the turn's start time, and the names of the tools offered.
+
+The extension also contacts OpenAI to sign in, refresh, and revoke tokens, to list models, and to fetch usage limits for each signed-in account. With an API key, it may send text to the backend's token-counting endpoint.
+
+Requests set `store: false`, so OpenAI does not keep responses for later retrieval; OpenAI may still retain data as its policies describe. See [OpenAI's Privacy Policy](https://openai.com/policies/privacy-policy/) and your ChatGPT data controls, or your workspace's settings on Business and Enterprise plans. With an API key, OpenAI's API data usage policies apply instead.
+
 ## Configuration
 
 Most users can keep the defaults. Advanced settings are available under **Settings → Extensions → Codex**, including:
