@@ -248,6 +248,7 @@ try {
     await runStatefulMarkerMalformedRawSnapshotSmokeTest();
     await runStatefulMarkerAutoFallbackOpaqueToolOutputRecoverySmokeTest();
     await runStatefulMarkerRecordFailureSmokeTest();
+    await runIncompleteResponseUsageSmokeTest();
     await runStatefulMarkerInvalidCompletionIdSmokeTest();
     await runHttpContinuationRecoverySmokeTest();
     await runHttpContinuationRecoverySmokeTest({ unsupported: true });
@@ -2744,6 +2745,70 @@ async function runStatefulMarkerRecordFailureSmokeTest() {
 
     assertEqual(failureMessage, 'Synthetic branch record failure', 'branch record failure is surfaced');
     assertEqual(getStatefulMarkers(parts).length, 0, 'branch record failure emits no stateful marker');
+  } finally {
+    await closeServer(server);
+  }
+}
+
+async function runIncompleteResponseUsageSmokeTest() {
+  const usage = { input_tokens: 10, output_tokens: 3, total_tokens: 13 };
+  const partialTool = { type: 'function_call', name: 'must_not_run', call_id: 'partial_call', arguments: '{}', status: 'incomplete' };
+  let requests = 0;
+  const server = createServer(async (request, response) => {
+    if (request.method === 'GET') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ models: [createMockModel('gpt-5.6-sol', 'GPT-5.6-Sol')] }));
+      return;
+    }
+    for await (const _chunk of request) {
+      // Drain the request before sending a terminal response.
+    }
+    requests += 1;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const event of [
+      { type: 'response.output_text.delta', delta: 'partial answer' },
+      { type: 'response.output_item.done', item: partialTool },
+      { type: 'response.incomplete', response: {
+        id: 'resp_partial', status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+        usage, output: [partialTool]
+      } }
+    ]) {
+      response.write(`data: ${JSON.stringify(event)}\n\n`);
+    }
+    response.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  configValues.baseURL = `http://127.0.0.1:${server.address().port}/backend-api/codex/responses`;
+  configValues.transport = 'http';
+  const recorded = [];
+  const provider = new CodexModelProvider(
+    { secrets: { async get() { return 'test-api-key'; } }, subscriptions: [] },
+    createOutputChannel(),
+    { record: (event) => recorded.push(event) }
+  );
+
+  try {
+    const token = createCancellationToken();
+    const models = await provider.provideLanguageModelChatInformation({ silent: true }, token);
+    const model = models.find((item) => item.id === 'codex::gpt-5.6-sol');
+    const parts = [];
+    let failure;
+    try {
+      await provider.provideLanguageModelChatResponse(
+        model,
+        [{ role: vscodeMock.LanguageModelChatMessageRole.User, content: [new vscodeMock.LanguageModelTextPart('Return a response.')] }],
+        {}, { report: (part) => parts.push(part) }, token
+      );
+    } catch (error) {
+      failure = error;
+    }
+    assertEqual(failure?.name, 'ResponsesIncompleteError', 'provider surfaces an incomplete response');
+    assertEqual(parts.filter((part) => part instanceof LanguageModelTextPart).map((part) => part.value).join(''), 'partial answer', 'streamed text remains visible');
+    assertEqual(parts.filter((part) => part instanceof LanguageModelToolCallPart).length, 0, 'provider does not report an incomplete tool');
+    assertEqual(getStatefulMarkers(parts).length, 0, 'incomplete response cannot produce a stateful marker');
+    assertEqual(recorded.length, 1, 'provider accounts for partial usage once');
+    assertEqual(recorded[0].usage.total_tokens, 13, 'provider records server-reported partial usage');
+    assertEqual(requests, 1, 'provider does not retry the incomplete response');
   } finally {
     await closeServer(server);
   }

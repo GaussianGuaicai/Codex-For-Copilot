@@ -42,7 +42,7 @@ import {
   type CodexConnectionScope,
   type CodexConnectionScopeBase
 } from './codexConnectionManager';
-import type { CodexWebSocketHandshake, CodexWebSocketPreconnectionObserver } from './codexWebSocketSession';
+import { CodexWebSocketMessageTooLargeError, type CodexWebSocketHandshake, type CodexWebSocketPreconnectionObserver } from './codexWebSocketSession';
 import { resolveRequestIdentity, type ResolvedRequestIdentity } from './codexRequestIdentity';
 import type { CodexFunctionCallEvent, CodexToolPlan } from './nativeToolSearch/nativeToolTypes';
 import {
@@ -76,6 +76,7 @@ const STREAM_RATE_LIMIT_MAX_RETRIES = 1;
 const STREAM_OVERLOAD_MAX_RETRIES = 2;
 const STREAM_OVERLOAD_RETRY_BASE_DELAY_MS = 1_000;
 const MAX_STREAM_RETRY_DELAY_MS = 24 * 60 * 60 * 1_000;
+const MAX_WEBSOCKET_CONNECTION_RETRY_DELAY_MS = 2_000;
 const UNREADABLE_ERROR_PROPERTY = Symbol('unreadableErrorProperty');
 
 interface ReusableResponsesWebSocketSession {
@@ -118,6 +119,17 @@ export class UnsupportedTokenCountEndpointError extends Error {
   constructor(readonly status: number) {
     super(`Responses input token counting endpoint is unavailable (HTTP ${status}).`);
     this.name = 'UnsupportedTokenCountEndpointError';
+  }
+}
+
+export class ResponsesIncompleteError extends Error {
+  constructor(
+    readonly reason: 'max_output_tokens' | 'content_filter' | 'interrupted' | 'unknown',
+    readonly responseId: string | undefined,
+    readonly usage: ResponseUsage | undefined
+  ) {
+    super(reason === 'unknown' ? 'Responses API response incomplete.' : `Responses API response incomplete (${reason}).`);
+    this.name = 'ResponsesIncompleteError';
   }
 }
 
@@ -189,6 +201,7 @@ export interface StreamResponseTextOptions {
     usage?: ResponseUsage | null;
   }) => void;
   onResponseFailed?: (message: string) => void;
+  onCodexRateLimits?: () => void;
   hasProviderVisibleOutput?: () => boolean;
   onTransportFallback?: (event: {
     from: 'websocket';
@@ -342,6 +355,9 @@ export async function streamResponseText(options: StreamResponseTextOptions): Pr
       return;
     }
 
+    if (error instanceof ResponsesIncompleteError) {
+      throw error;
+    }
     if (options.previousResponseId) {
       if (error instanceof ResponsesContinuationMissError) {
         throw error;
@@ -735,32 +751,24 @@ async function streamCodexResponseTextOverManagedWebSocket(
           handleEvent(event);
         }
       });
-      if (result.handshake?.serverModel && result.handshake.serverModel !== options.model) {
-        codexConnectionManager.closeThread(scope);
-        throw new WebSocketTransportUnavailableError(
-          `Responses WebSocket resolved server model ${result.handshake.serverModel} while requesting ${options.model}.`
-        );
-      }
       reportManagedWebSocketResult(options, result, 'response');
       return;
     } catch (error) {
       codexConnectionManager.closeThread(scope);
       const classified = classifyManagedWebSocketError(error, options, previousResponseIdUsed);
+      const canRetry = attempt === 0 && !visibleActivity && options.hasProviderVisibleOutput?.() !== true;
       const internalPrewarmContinuationMiss = !options.previousResponseId
         && Boolean(previousResponseIdUsed)
         && classified instanceof ResponsesContinuationMissError;
       if (internalPrewarmContinuationMiss) {
         codexConnectionManager.disablePrewarm(scope);
       }
-      if (attempt === 0
-        && !visibleActivity
-        && options.hasProviderVisibleOutput?.() !== true
-        && internalPrewarmContinuationMiss) {
+      if (canRetry && internalPrewarmContinuationMiss) {
         managed = codexConnectionManager.getOrCreate(scope, client, createResponsesWsOptions(headers, options.baseURL));
         options.onTransportMetrics?.({ retryReason: 'websocket_prewarm_continuation_miss' });
         continue;
       }
-      if (attempt === 0 && !visibleActivity && options.authManager && isUnauthorizedError(error)) {
+      if (canRetry && options.authManager && isUnauthorizedError(error)) {
         const currentSnapshot = await options.authManager.getCredentialSnapshot(options.accountKey);
         const snapshot = await options.authManager.recoverFromUnauthorized({
           accountKey: options.accountKey ?? currentSnapshot.accountKey ?? '',
@@ -777,12 +785,20 @@ async function streamCodexResponseTextOverManagedWebSocket(
         options.onTransportMetrics?.({ retryReason: 'websocket_unauthorized_recovered' });
         continue;
       }
-      if (attempt === 0 && !visibleActivity && /connection limit/i.test(classified.message)) {
+      if (canRetry && classified instanceof WebSocketConnectionLimitError) {
+        if ((classified.retryAfterMs ?? 0) > MAX_WEBSOCKET_CONNECTION_RETRY_DELAY_MS) {
+          throw classified;
+        }
+        await waitForRetryDelay(classified.retryAfterMs, abortController.signal);
+        if (abortController.signal.aborted) {
+          return;
+        }
         managed = codexConnectionManager.getOrCreate(scope, client, createResponsesWsOptions(headers, options.baseURL));
         options.onTransportMetrics?.({ retryReason: 'websocket_connection_limit_reached' });
         continue;
       }
-      if (visibleActivity && classified instanceof WebSocketTransportUnavailableError) {
+      if ((visibleActivity || options.hasProviderVisibleOutput?.() === true)
+        && classified instanceof WebSocketTransportUnavailableError) {
         throw new WebSocketTransportUnavailableError(classified.message, {
           cause: classified,
           fallbackAllowed: false
@@ -794,6 +810,10 @@ async function streamCodexResponseTextOverManagedWebSocket(
 }
 
 function isUnauthorizedError(error: unknown): boolean {
+  const frame = getWebSocketErrorFrame(error);
+  if (frame) {
+    return (frame.status ?? frame.status_code) === 401;
+  }
   return error instanceof AuthenticationError
     || error instanceof APIError && error.status === 401
     || collectErrorMessages(error).some((message) => /\b401\b|unauthori[sz]ed|invalid api key/i.test(message));
@@ -832,8 +852,8 @@ function reportManagedWebSocketResult(
     incrementalInputCount: result.incrementalInputCount,
     requestBodyBytes: result.requestBytes,
     turnStateReceived: Boolean(result.turnState ?? result.handshake?.turnState),
-    serverModel: result.handshake?.serverModel,
-    modelsEtagPresent: Boolean(result.handshake?.modelsEtag),
+    serverModel: result.serverModel,
+    modelsEtagPresent: Boolean(result.modelsEtag),
     ...(kind === 'prewarm'
       ? { prewarmEnabled: true, prewarmResult: 'success', prewarmLatencyMs: latencyMs, prewarmCompletedAt: Date.now() }
       : {})
@@ -845,6 +865,9 @@ function classifyManagedWebSocketError(
   options: StreamResponseTextOptions,
   previousResponseIdUsed?: string
 ): Error {
+  if (error instanceof CodexWebSocketMessageTooLargeError || error instanceof ResponsesIncompleteError) {
+    return error;
+  }
   const continuationResponseId = options.previousResponseId ?? previousResponseIdUsed;
   if (continuationResponseId && isResponsesContinuationMissPayload(error)) {
     return new ResponsesContinuationMissError(CONTINUATION_MISS_MESSAGE, continuationResponseId, {
@@ -852,11 +875,26 @@ function classifyManagedWebSocketError(
     });
   }
 
-  const messages = collectErrorMessages(error);
-  if (messages.some((message) => /connection limit|websocket_connection_limit_reached/i.test(message))) {
-    return new WebSocketTransportUnavailableError('Responses WebSocket connection limit reached.', {
-      cause: error instanceof Error ? error : undefined
-    });
+  const frame = getWebSocketErrorFrame(error);
+  if (frame) {
+    const payload = getObjectProperty(frame, 'error') ?? frame;
+    const code = payload.code;
+    const retryAfterMs = parseStreamRetryAfterMs(payload, frame);
+    const message = error instanceof Error ? error.message : 'Responses WebSocket request failed.';
+    if (code === 'websocket_connection_limit_reached' || code === 'connection_limit') {
+      return new WebSocketConnectionLimitError(retryAfterMs);
+    }
+    if (isResponsesOverloaded(error)) {
+      return new ResponsesOverloadedError(message);
+    }
+    const limit = classifyResponsesLimit(payload);
+    if (limit === 'quota') {
+      return new ResponsesQuotaExceededError(message);
+    }
+    if (limit === 'rate' || (frame.status ?? frame.status_code) === 429) {
+      return new ResponsesRateLimitedError(message, retryAfterMs ?? parseRetryDelayMs(message));
+    }
+    return error instanceof Error ? error : new Error(message);
   }
   if (error instanceof Error) {
     const causeCode = (error as Error & { cause?: { code?: unknown } }).cause?.code;
@@ -868,6 +906,17 @@ function classifyManagedWebSocketError(
     return error;
   }
   return new Error(String(error));
+}
+
+function getWebSocketErrorFrame(error: unknown): Record<string, unknown> | undefined {
+  const frame = getObjectProperty(error, 'error');
+  return frame?.type === 'error' ? frame : undefined;
+}
+
+class WebSocketConnectionLimitError extends Error {
+  constructor(readonly retryAfterMs: number | undefined) {
+    super('Responses WebSocket connection limit reached.');
+  }
 }
 
 function isSafePrewarmContinuationMiss(
@@ -1159,6 +1208,7 @@ export function createResponsesServerEventHandler(
   const summaryPresentationIdsByPart = new Map<string, string>();
   const startedReasoningPresentationIds = new Set<string>();
   let nextSummaryPresentationId = 0;
+  let sawCodexRateLimits = false;
 
   const reportFunctionCall = (
     itemId: string,
@@ -1184,6 +1234,13 @@ export function createResponsesServerEventHandler(
   };
 
   return (event) => {
+    if ((event as { type: string }).type === 'codex.rate_limits') {
+      if (!sawCodexRateLimits) {
+        sawCodexRateLimits = true;
+        options.onCodexRateLimits?.();
+      }
+      return;
+    }
     const hostedToolEvent = projectHostedToolLifecycleEvent(event);
     if (hostedToolEvent) {
       options.onHostedToolLifecycleEvent?.(hostedToolEvent);
@@ -1272,7 +1329,7 @@ export function createResponsesServerEventHandler(
 
     if (event.type === 'response.output_item.added' && event.item.type === 'function_call') {
       const item = event.item as typeof event.item & { namespace?: string };
-      if (event.item.id) {
+      if (event.item.id && event.item.status !== 'incomplete') {
         functionCallsByItemId.set(event.item.id, {
           callId: event.item.call_id,
           name: event.item.name,
@@ -1352,6 +1409,9 @@ function handleResponsesServerEvent(
   reportReasoningTextStarted?: (event: ReasoningStreamLifecycleEvent) => void
 ): void {
   if (event.type === 'response.output_item.done') {
+    if ('status' in event.item && (event.item.status === 'incomplete' || event.item.status === 'in_progress')) {
+      return;
+    }
     options.onRawResponseItem?.(event.item);
     const webSearchSources = extractWebSearchSources(event.item);
     if (webSearchSources.length > 0) {
@@ -1417,12 +1477,14 @@ function handleResponsesServerEvent(
   }
 
   if (event.type === 'response.incomplete') {
-    const reason = event.response.incomplete_details?.reason;
-    const message = reason
-      ? `Responses API response incomplete (${reason}).`
-      : 'Responses API response incomplete.';
-    options.onResponseFailed?.(message);
-    throw new Error(message);
+    const reason: unknown = event.response.incomplete_details?.reason;
+    const error = new ResponsesIncompleteError(
+      reason === 'max_output_tokens' || reason === 'content_filter' || reason === 'interrupted' ? reason : 'unknown',
+      event.response.id,
+      event.response.usage ?? undefined
+    );
+    options.onResponseFailed?.(error.message);
+    throw error;
   }
 
   if (event.type === 'error') {

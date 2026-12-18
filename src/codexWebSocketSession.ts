@@ -19,11 +19,18 @@ const WEBSOCKET_OPEN = 1;
 const WEBSOCKET_CONNECTING = 0;
 const WEBSOCKET_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
+export class CodexWebSocketMessageTooLargeError extends Error {
+  constructor(requestBytes: number, maxMessageBytes: number) {
+    super(`Codex WebSocket request is ${requestBytes} bytes, exceeding the server limit of ${maxMessageBytes} bytes.`);
+  }
+}
+
 export interface CodexWebSocketHandshake {
   turnState?: string;
   modelsEtag?: string;
   reasoningIncluded: boolean;
   serverModel?: string;
+  maxMessageBytes?: number;
 }
 
 export interface CodexWebSocketPreconnectionObserver {
@@ -35,6 +42,8 @@ export interface CodexWebSocketResponseResult {
   responseId?: string;
   outputItems: unknown[];
   handshake?: CodexWebSocketHandshake;
+  serverModel?: string;
+  modelsEtag?: string;
   connectionReused: boolean;
   previousResponseIdUsed?: string;
   incrementalInputCount: number;
@@ -168,6 +177,8 @@ export class CodexWebSocketSession {
 
     const outputItems: unknown[] = [];
     let responseId: string | undefined;
+    let serverModel: string | undefined;
+    let modelsEtag: string | undefined;
     let terminal = false;
     let failureMessage: string | undefined;
     const abort = () => this.close(1000, 'cancelled');
@@ -186,6 +197,22 @@ export class CodexWebSocketSession {
       releaseIterator = async () => {
         await iterator.return?.();
       };
+      while (!this.isOpen()) {
+        const next = await nextWithTimeout(iterator, WEBSOCKET_IDLE_TIMEOUT_MS, options.signal);
+        if (next.done || next.value.type === 'close') {
+          throw new Error('Responses WebSocket closed before opening.');
+        }
+        if (next.value.type === 'error') {
+          throw next.value.error;
+        }
+      }
+      const maxMessageBytes = this.handshake?.maxMessageBytes;
+      if (maxMessageBytes !== undefined && requestBytes > maxMessageBytes) {
+        throw new CodexWebSocketMessageTooLargeError(requestBytes, maxMessageBytes);
+      }
+      if (options.signal.aborted) {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }
       this.socket.sendRaw(serializedEvent);
       while (true) {
         const next = await nextWithTimeout(iterator, WEBSOCKET_IDLE_TIMEOUT_MS, options.signal);
@@ -198,10 +225,15 @@ export class CodexWebSocketSession {
         }
         if (streamEvent.type === 'message') {
           const message = streamEvent.message;
-          const metadataTurnState = getMetadataTurnState(message);
-          if (metadataTurnState && !this.turnState) {
-            this.turnState = metadataTurnState;
+          const event = message as { type: string; headers?: unknown; response?: { headers?: unknown } };
+          if (event.type === 'response.metadata') {
+            this.turnState ??= getEventHeader(event.headers, CodexHeader.turnState);
           }
+          if (event.type === 'codex.response.metadata') {
+            modelsEtag = getEventHeader(event.headers, 'x-models-etag') ?? modelsEtag;
+          }
+          serverModel = getEventHeader(event.response?.headers, 'openai-model')
+            ?? getEventHeader(event.headers, 'openai-model') ?? serverModel;
           if (message.type === 'response.created') {
             responseId = message.response.id ?? responseId;
           }
@@ -218,6 +250,11 @@ export class CodexWebSocketSession {
           }
           if (message.type === 'response.failed') {
             failureMessage = message.response.error?.message ?? 'Responses API request failed.';
+            terminal = true;
+            break;
+          }
+          if (message.type === 'response.incomplete') {
+            failureMessage = 'Responses API response incomplete.';
             terminal = true;
             break;
           }
@@ -245,6 +282,8 @@ export class CodexWebSocketSession {
         responseId,
         outputItems,
         handshake: this.handshake,
+        serverModel: serverModel ?? this.handshake?.serverModel,
+        modelsEtag: modelsEtag ?? this.handshake?.modelsEtag,
         connectionReused,
         previousResponseIdUsed: previousResponseId,
         incrementalInputCount: getRequestInput(incremental?.request ?? options.request).length,
@@ -319,15 +358,19 @@ export class CodexWebSocketSession {
       throw new Error('OpenAI SDK ResponsesWS Node socket adapter does not expose platformSocket.');
     }
     platformSocket.once('upgrade', (response: { headers: Record<string, string | string[] | undefined> }) => {
-      const parsed = parseCodexResponseHeaders(new Headers(Object.entries(response.headers)
+      const headers = new Headers(Object.entries(response.headers)
         .flatMap(([key, value]) => Array.isArray(value)
           ? value.map((entry) => [key, entry] as [string, string])
-          : value === undefined ? [] : [[key, String(value)] as [string, string]])));
+          : value === undefined ? [] : [[key, String(value)] as [string, string]]));
+      const parsed = parseCodexResponseHeaders(headers);
+      const rawLimit = headers.get('x-codex-websocket-max-message-bytes');
+      const maxMessageBytes = rawLimit && /^\d+$/.test(rawLimit) ? Number(rawLimit) : NaN;
       this.handshake = {
         turnState: parsed.turnState,
         modelsEtag: parsed.modelsEtag,
         reasoningIncluded: parsed.reasoningIncluded,
-        serverModel: parsed.serverModel
+        serverModel: parsed.serverModel,
+        maxMessageBytes: Number.isSafeInteger(maxMessageBytes) ? maxMessageBytes : undefined
       };
       this.handshakeConnectedAt = Date.now();
       this.activeHandshakeListener?.(this.handshake, this.handshakeConnectedAt);
@@ -400,15 +443,10 @@ function isFunctionCallOutput(item: unknown): boolean {
     && (item as { type?: unknown }).type === 'function_call_output';
 }
 
-function getMetadataTurnState(event: unknown): string | undefined {
-  if (!event || typeof event !== 'object') {
+function getEventHeader(headers: unknown, name: string): string | undefined {
+  if (!headers || typeof headers !== 'object') {
     return undefined;
   }
-  const record = event as { type?: unknown; headers?: unknown };
-  if (record.type !== 'response.metadata' || !record.headers || typeof record.headers !== 'object') {
-    return undefined;
-  }
-  const entry = Object.entries(record.headers as Record<string, unknown>)
-    .find(([key]) => key.toLowerCase() === CodexHeader.turnState);
+  const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name);
   return typeof entry?.[1] === 'string' && entry[1].trim() ? entry[1].trim() : undefined;
 }

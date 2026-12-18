@@ -6,9 +6,10 @@ import {
   type ResolvedRequestIdentity
 } from './codexRequestIdentity';
 
-// Protocol baseline: openai/codex@711a5f8b3a6eb40134146ae9ec22fdcdda5e3170.
-export const CODEX_PROTOCOL_UPSTREAM_COMMIT = '711a5f8b3a6eb40134146ae9ec22fdcdda5e3170';
+// Protocol comparison baseline: openai/codex rust-v0.178.0.
+export const CODEX_PROTOCOL_UPSTREAM_COMMIT = '1009efd55b938f3e7c7e04d2ca19e4e54b2d389d';
 export const CODEX_RESPONSES_WEBSOCKET_BETA = 'responses_websockets=2026-02-06';
+const MAX_TURN_METADATA_BYTES = 8096;
 
 export const CodexHeader = {
   accountId: 'ChatGPT-Account-ID',
@@ -270,12 +271,20 @@ export function buildCodexProtocolSnapshot(options: {
     options.toolPlan,
     clientIdentity
   );
-  const turnMetadata = mergeMetadataOverrides(generated, settings.turnMetadataOverrides, settings.allowUnsafeProtocolOverrides);
-  const fullTurnMetadata = stableSerializeCodexMetadata(turnMetadata);
-  const compatibilityTurnMetadata = stableSerializeCodexMetadata({
-    ...turnMetadata,
-    tool_namespaces_info: undefined
-  } as CodexTurnMetadata);
+  let turnMetadata = mergeMetadataOverrides(generated, settings.turnMetadataOverrides, settings.allowUnsafeProtocolOverrides);
+  let fullTurnMetadata = stableSerializeCodexMetadata(turnMetadata);
+  let compatibilityMetadata = { ...turnMetadata, tool_namespaces_info: undefined };
+  let compatibilityTurnMetadata = stableSerializeCodexMetadata(compatibilityMetadata);
+  if (Buffer.byteLength(compatibilityTurnMetadata) > MAX_TURN_METADATA_BYTES) {
+    compatibilityMetadata = { ...generated, tool_namespaces_info: undefined };
+    compatibilityTurnMetadata = stableSerializeCodexMetadata(compatibilityMetadata);
+    turnMetadata = { ...compatibilityMetadata, tool_namespaces_info: generated.tool_namespaces_info };
+    fullTurnMetadata = stableSerializeCodexMetadata(turnMetadata);
+  }
+  if (Buffer.byteLength(fullTurnMetadata) > MAX_TURN_METADATA_BYTES) {
+    turnMetadata = compatibilityMetadata;
+    fullTurnMetadata = compatibilityTurnMetadata;
+  }
   const generatedClientMetadata: Record<string, string> = {
     [CodexHeader.installationId]: String(turnMetadata.installation_id),
     session_id: String(turnMetadata.session_id),

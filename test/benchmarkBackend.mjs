@@ -4,13 +4,14 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ProxyAgent, fetch as undiciFetch } from 'undici';
 import { loadBundled } from './testBundleHelper.mjs';
+import { resolveLiveBackendModel } from './liveBackendModel.mjs';
 
 if (process.env.CODEX_BENCHMARK_BACKEND !== '1') {
   throw new Error('Set CODEX_BENCHMARK_BACKEND=1 to run the opt-in real-backend benchmark.');
 }
 
 const iterations = Math.max(1, Number.parseInt(process.env.CODEX_BENCHMARK_ITERATIONS ?? '10', 10));
-const model = process.env.CODEX_TEST_MODEL ?? 'gpt-5.5';
+const model = resolveLiveBackendModel();
 const authPath = process.env.CODEX_AUTH_FILE ?? join(homedir(), '.codex', 'auth.json');
 const auth = JSON.parse(await readFile(authPath, 'utf8'));
 const accessToken = process.env.CODEX_ACCESS_TOKEN ?? auth.tokens?.access_token;

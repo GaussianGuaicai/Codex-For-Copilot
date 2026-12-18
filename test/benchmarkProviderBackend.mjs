@@ -6,13 +6,14 @@ import Module from 'node:module';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import { ProxyAgent, fetch as undiciFetch } from 'undici';
+import { resolveLiveBackendModel } from './liveBackendModel.mjs';
 
 if (process.env.CODEX_BENCHMARK_BACKEND !== '1') {
   throw new Error('Set CODEX_BENCHMARK_BACKEND=1 to run the opt-in real-backend provider benchmark.');
 }
 
 const iterations = Math.max(1, Number.parseInt(process.env.CODEX_BENCHMARK_ITERATIONS ?? '10', 10));
-const model = process.env.CODEX_TEST_MODEL ?? 'gpt-5.5';
+const model = resolveLiveBackendModel();
 const baseURL = 'https://chatgpt.com/backend-api/codex/responses';
 const authPath = process.env.CODEX_AUTH_FILE ?? join(homedir(), '.codex', 'auth.json');
 const auth = JSON.parse(await readFile(authPath, 'utf8'));

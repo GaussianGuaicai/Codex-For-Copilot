@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { ProxyAgent, fetch as undiciFetch } from 'undici';
+import { isGpt6OrNewerModel, resolveLiveBackendModel } from './liveBackendModel.mjs';
 
-const requestedModel = process.env.CODEX_TEST_MODEL || 'gpt-5.5';
+const requestedModel = resolveLiveBackendModel();
 const requestedServiceTier = process.env.CODEX_TEST_SERVICE_TIER;
 const requestedTransport = process.env.CODEX_TEST_TRANSPORT === 'websocket'
   ? 'websocket'
@@ -161,7 +162,7 @@ try {
     throw new Error('Model discovery returned no callable models.');
   }
   const contextCatalog = shouldAssertContextCatalog
-    ? assertGpt56ContextCatalog(discoveredModels)
+    ? assertGpt6OrNewerContextCatalog(discoveredModels)
     : undefined;
 
   const deltas = [];
@@ -704,13 +705,13 @@ function assertEqual(actual, expected, label) {
   }
 }
 
-function assertGpt56ContextCatalog(models) {
-  const gpt56Models = models.filter((model) => typeof model?.slug === 'string' && model.slug.startsWith('gpt-5.6-'));
-  if (gpt56Models.length === 0) {
-    throw new Error('Context catalog assertion expected at least one GPT-5.6 model.');
+function assertGpt6OrNewerContextCatalog(models) {
+  const eligibleModels = models.filter((model) => isGpt6OrNewerModel(model?.slug));
+  if (eligibleModels.length === 0) {
+    throw new Error('Context catalog assertion expected at least one GPT-6 or newer model.');
   }
 
-  return gpt56Models.map((model) => {
+  return eligibleModels.map((model) => {
     const activeRawContextWindow = getPositiveSafeInteger(model.context_window);
     const maximumRawContextWindow = getPositiveSafeInteger(model.max_context_window);
     if (activeRawContextWindow === undefined || maximumRawContextWindow === undefined) {

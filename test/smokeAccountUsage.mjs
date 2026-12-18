@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build } from 'esbuild';
 import { resolveTestTempDirectory } from './testTempDirectory.mjs';
+import { loadBundled } from './testBundleHelper.mjs';
 
 const tempDir = await mkdtemp(join(resolveTestTempDirectory(), 'codex-for-copilot-account-'));
 const bundlePath = join(tempDir, 'accountUsage.cjs');
@@ -95,7 +96,60 @@ const server = createServer(async (request, response) => {
 
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
+async function assertRateLimitSignalRefresh() {
+  const loaded = await loadBundled('src/accountUsageStatusBar.ts', {
+    StatusBarAlignment: { Right: 2 },
+    window: { createStatusBarItem: () => ({ hide() {}, dispose() {} }) },
+    workspace: {
+      getConfiguration: () => ({ get: (_key, fallback) => fallback }),
+      onDidChangeConfiguration: () => ({ dispose() {} })
+    },
+    Disposable: { from: (...items) => ({ dispose: () => items.forEach((item) => item.dispose()) }) }
+  });
+  const { CodexAccountUsageStatusBar } = loaded.exports;
+  const refreshes = [];
+  CodexAccountUsageStatusBar.prototype.refreshNow = function () {
+    return new Promise((resolve) => refreshes.push(resolve));
+  };
+  const originalNow = Date.now;
+  let now = 0;
+  let statusBar;
+  Date.now = () => now;
+  try {
+    statusBar = new CodexAccountUsageStatusBar({}, {});
+    statusBar.refreshFromRateLimitSignal();
+    const startup = statusBar.refreshInFlight;
+    refreshes[0]();
+    await startup;
+    assertEqual(refreshes.length, 1, 'a stream hint does not queue behind a refresh');
+
+    statusBar.refreshFromRateLimitSignal();
+    const hinted = statusBar.refreshInFlight;
+    statusBar.refreshFromRateLimitSignal();
+    const explicit = statusBar.refresh();
+    refreshes[1]();
+    await Promise.resolve();
+    assertEqual(refreshes.length, 3, 'an explicit refresh still queues behind a hinted refresh');
+    refreshes[2]();
+    await Promise.all([hinted, explicit]);
+
+    now = 29_999;
+    statusBar.refreshFromRateLimitSignal();
+    assertEqual(refreshes.length, 3, 'stream hints are throttled across requests');
+    now = 30_000;
+    statusBar.refreshFromRateLimitSignal();
+    assertEqual(refreshes.length, 4, 'the next hint refreshes after the cooldown');
+    refreshes[3]();
+    await statusBar.refreshInFlight;
+  } finally {
+    Date.now = originalNow;
+    statusBar?.dispose();
+    await loaded.dispose();
+  }
+}
+
 try {
+  await assertRateLimitSignalRefresh();
   const address = server.address();
   const baseURL = `http://127.0.0.1:${address.port}/backend-api/codex/responses`;
   const usageURLs = getCodexAccountUsageURLs(baseURL);
