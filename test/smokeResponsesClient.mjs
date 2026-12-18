@@ -766,7 +766,9 @@ async function runHttpTerminalFailureSmokeTest(streamResponseText) {
     response: {
       id: 'resp_incomplete',
       status: 'incomplete',
-      incomplete_details: { reason: 'max_output_tokens' }
+      incomplete_details: { reason: 'max_output_tokens' },
+      usage: { input_tokens: 10, output_tokens: 3, total_tokens: 13 },
+      output: [{ type: 'function_call', name: 'must_not_run', call_id: 'partial_call', arguments: '{}', status: 'incomplete' }]
     }
   }, {
     type: 'error',
@@ -786,6 +788,9 @@ async function runHttpTerminalFailureSmokeTest(streamResponseText) {
     const event = events[requestCount];
     requestCount += 1;
     response.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (event.type === 'response.incomplete') {
+      response.write(`data: ${JSON.stringify({ type: 'response.output_item.done', item: event.response.output[0] })}\n\n`);
+    }
     response.write(`data: ${JSON.stringify(event)}\n\n`);
     response.end('data: [DONE]\n\n');
   });
@@ -801,10 +806,16 @@ async function runHttpTerminalFailureSmokeTest(streamResponseText) {
     ];
     for (const expectedMessage of expectedMessages) {
       const failures = [];
+      const tools = [];
+      const rawItems = [];
+      let completed = 0;
       let capturedError;
       try {
         await streamResponseText({
           ...createStreamOptions(baseURL, 'http'),
+          onToolCall: (tool) => tools.push(tool),
+          onRawResponseItem: (item) => rawItems.push(item),
+          onResponseCompleted: () => { completed += 1; },
           onResponseFailed: (message) => failures.push(message)
         });
       } catch (error) {
@@ -812,6 +823,15 @@ async function runHttpTerminalFailureSmokeTest(streamResponseText) {
       }
       assertEqual(capturedError?.message, expectedMessage, `${expectedMessage} surfaces as the terminal error`);
       assertEqual(JSON.stringify(failures), JSON.stringify([expectedMessage]), `${expectedMessage} reports one failure callback`);
+      assertEqual(completed, 0, 'terminal failure cannot complete the response');
+      if (capturedError?.name === 'ResponsesIncompleteError' || expectedMessage.includes('max_output_tokens')) {
+        assertEqual(capturedError.name, 'ResponsesIncompleteError', 'incomplete response has a typed error');
+        assertEqual(capturedError.reason, 'max_output_tokens', 'incomplete reason is retained');
+        assertEqual(capturedError.responseId, 'resp_incomplete', 'incomplete response ID is retained');
+        assertEqual(capturedError.usage?.total_tokens, 13, 'incomplete usage is retained');
+        assertEqual(tools.length, 0, 'incomplete tool is not reported');
+        assertEqual(rawItems.length, 0, 'incomplete item is not available for replay');
+      }
     }
     assertEqual(requestCount, events.length, 'intentional terminal failures are not retried as truncation');
   } finally {

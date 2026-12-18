@@ -25,6 +25,7 @@ import {
 } from './reasoningEffort';
 import {
   countInputTokens,
+  ResponsesIncompleteError,
   UnsupportedTokenCountEndpointError,
   disposeReusableResponsesWebSockets,
   isResponsesContinuationMissError,
@@ -191,6 +192,7 @@ export interface SelectedModelSink {
 
 export interface AccountUsageRefreshSink {
   refresh(): Promise<void>;
+  refreshFromRateLimitSignal?(): void;
 }
 
 export class CodexModelProvider implements vscode.LanguageModelChatProvider {
@@ -974,7 +976,14 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
         onBackendDelta: (receivedAt) => latency.recordBackendDelta(receivedAt)
       });
       let presentationMetricsRecorded = false;
-      let completedUsagePart: vscode.LanguageModelResponsePart | undefined;
+      let terminalUsagePart: vscode.LanguageModelResponsePart | undefined;
+      const recordUsage = (usage: ResponseUsage | null | undefined) => {
+        terminalUsagePart = createUsageDataPart(usage);
+        if (usage) {
+          this.usageSink?.record({ model: selectedModel.requestModel, usage, completedAt: Date.now() });
+        }
+        void this.accountUsageRefreshSink?.refresh();
+      };
       const recordPresentationMetrics = () => {
         if (presentationMetricsRecorded) {
           return;
@@ -1004,6 +1013,9 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
         accountKey: credentials.accountKey,
         transport: config.transport,
         compatibilityProfile,
+        onCodexRateLimits: compatibilityProfile.enabled && getCodexCompatibilityProfile(config.baseURL, credentials).enabled
+          ? () => this.accountUsageRefreshSink?.refreshFromRateLimitSignal?.()
+          : undefined,
         enablePromptCacheKey: requestOptions.enablePromptCacheKey,
         identity: requestIdentity,
         turnState: branchState.turn.stickyState,
@@ -1239,17 +1251,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
             transportConfigured: config.transport
           });
 
-          completedUsagePart = createUsageDataPart(response.usage);
-
-          if (response.usage) {
-            this.usageSink?.record({
-              model: selectedModel.requestModel,
-              usage: response.usage,
-              completedAt: Date.now()
-            });
-          }
-
-          void this.accountUsageRefreshSink?.refresh();
+          recordUsage(response.usage);
         },
         onResponseFailed: (message) => {
           reasoningPresenter.close();
@@ -1302,6 +1304,10 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
           await streamResponseText(streamOptions);
         } catch (error) {
           resetAttemptState();
+          if (error instanceof ResponsesIncompleteError) {
+            recordUsage(error.usage);
+            requestLogger.debug('response incomplete', { reason: error.reason, responseId: error.responseId });
+          }
           if (error instanceof ResponsesQuotaExceededError || error instanceof ResponsesRateLimitedError) {
             requestLogger.warn('response limit reached', { error });
             void this.accountUsageRefreshSink?.refresh();
@@ -1320,8 +1326,8 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
         } else {
           await presenter.drainBoundary(() => token.isCancellationRequested);
         }
-        if (completedUsagePart) {
-          progress.report(completedUsagePart);
+        if (terminalUsagePart) {
+          progress.report(terminalUsagePart);
         }
         recordPresentationMetrics();
       }

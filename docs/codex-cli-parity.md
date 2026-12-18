@@ -3,7 +3,7 @@
 Protocol baseline:
 
 - Codex For Copilot: `2987db25dc15b79cd22dc2ccc08f4c44b7db1351`
-- Protocol `openai/codex`: `711a5f8b3a6eb40134146ae9ec22fdcdda5e3170`
+- Protocol `openai/codex`: `1009efd55b938f3e7c7e04d2ca19e4e54b2d389d` (`rust-v0.178.0`)
 - Identity `openai/codex` release commit: `657a993cbee87acf52d14b758ce49dbd46d1b8eb` (`rust-v0.153.2`)
 - WebSocket beta: `responses_websockets=2026-02-06`
 
@@ -37,6 +37,41 @@ metadata object is canonical in `client_metadata["x-codex-turn-metadata"]`, whil
 flat client metadata and direct HTTP/WebSocket headers are compatibility
 projections. The direct turn-metadata header deliberately excludes
 `tool_namespaces_info`, whose size is bounded only by the selected tool catalog.
+
+### Codex CLI 0.178.0 comparison
+
+Compared against `openai/codex` `1009efd55b938f3e7c7e04d2ca19e4e54b2d389d`
+(`rust-v0.178.0`). The WebSocket beta value is unchanged. Managed Responses
+WebSockets classify structured API errors before considering HTTP fallback, and
+handle the connection lifetime limit with at most one short, pre-output reconnect.
+Effective model and model catalog ETag can also be observed from stream events;
+the trace records only ETag presence, not its value. Handshake model metadata
+does not invalidate a successfully completed response. This does not change
+catalog cache invalidation or Turn State lifetime.
+
+Managed WebSockets also honor the upgrade's `x-codex-websocket-max-message-bytes`
+limit, when present. The extension measures the serialized frame before sending
+and reports oversize requests locally without automatically retrying over HTTP.
+
+`response.incomplete` is a terminal failure, not a transport failure or a
+completed turn. The provider preserves the response ID, known reason, and
+reported token usage while keeping already-streamed text visible. It does not
+promote partial output to replay history or report an explicitly unfinished
+tool item as a tool call. It does not retry, fall back, or issue a continuation
+marker for the incomplete response.
+
+`codex.rate_limits` on an official Codex stream is a refresh hint only. The
+provider forwards at most one payload-free hint per stream attempt. The account
+status bar ignores hints during an active refresh and limits hint-triggered
+refreshes to once every 30 seconds. Explicit refreshes and account changes can
+still queue a follow-up. The usage endpoint remains authoritative for displayed
+rate windows and Credit budgets.
+
+The extension budgets 8,096 serialized bytes for each turn-metadata projection.
+When necessary it omits the optional tool namespace inventory and, if oversized
+on their own, custom turn metadata overrides. The wire tool definitions and
+request identity are unaffected. This is a local compatibility guard, not a
+claim that the CLI drops tool inventory the same way.
 
 ## Implemented
 
@@ -165,16 +200,17 @@ managed WebSocket session. It records the full request, completed response ID,
 raw response items, semantic request fingerprint, and turn ID after every
 successful response.
 
-The extension currently sends a full input replay whenever appended input contains
-`function_call_output`. This is intentional. Official Responses guidance requires
-manual history management to preserve prior response output items, including
-encrypted reasoning, for `store: false` workflows. The ChatGPT Codex backend has
-also rejected the standalone tool-output continuation in five repeated bounded
-WebSocket probes; every run recovered through a full replay. The replay retained
-the matching `function_call`, omitted `previous_response_id`, used three input
-items, and produced one initial tool call without duplicate output. A future
-backend-specific capability probe may enable a strictly matched incremental
-tool-output path only after repeatable real-backend validation accepts it.
+The provider can attempt a tool-output-only append with `previous_response_id`
+on an eligible reused managed WebSocket. HTTP, incompatible history or envelopes,
+and a cached capability rejection use full replay. A rejected incremental request
+can recover with full replay before visible output. The replay preserves the
+matching `function_call` and prior raw output, including encrypted reasoning for
+`store: false` workflows. In five historical bounded WebSocket probes, the backend
+rejected standalone tool-output continuation and the full replay succeeded. This
+was observed on GPT-5.5. On 2026-12-18, one `gpt-6.3-astra` WebSocket probe
+accepted one appended tool output with `previous_response_id`, without full
+replay or HTTP fallback. This single result does not establish support across
+models or tool loops; existing recovery remains in place.
 
 The local suite covers a model-generated single-tool loop, full replay shape,
 no duplicate tool-call reporting, stale-model non-blocking behavior, preconnection
@@ -210,6 +246,10 @@ npm run compile
 CODEX_BENCHMARK_BACKEND=1 npm run test:benchmark-backend
 CODEX_BENCHMARK_BACKEND=1 npm run test:benchmark-provider
 ```
+
+Live probes and benchmarks default to `gpt-6.3-astra`. `CODEX_TEST_MODEL`
+may select another GPT-6 or newer model. Historical benchmark tables retain
+the original model and measurements.
 
 The transport benchmark prints median/p95 first-visible and total latency, request/compressed bytes, request-build time, schema-cache hit rate, connection reuse rate, and fallback rate. The provider benchmark exercises `CodexModelProvider` from entry through completion and reports provider-to-first-visible, model resolution, full request preparation (schema lookup, envelope construction, and branch fingerprinting), request-to-created, created-to-first-visible, and total timing. Its `provider-websocket-preconnected` scenario waits for an identity-free handshake and asserts that the formal request claims that exact idle socket before timing it. Use `CODEX_BENCHMARK_LABEL` to distinguish baseline and candidate runs.
 
@@ -255,7 +295,7 @@ generation phases rather than local request preparation, which remains below
 
 ## Real-backend functional validation
 
-Set `CODEX_TEST_NATIVE_TOOL_SEARCH=1` when running `npm run test:real-backend` to opt into a hosted Tool Search probe. It verifies the server-side search and load events, a namespaced deferred function call, and the function-output continuation. It uses the selected model and local Codex credentials, so it is intentionally not part of the default smoke suite. For example in PowerShell: `$env:CODEX_TEST_MODEL='gpt-5.5'; $env:CODEX_TEST_NATIVE_TOOL_SEARCH='1'; npm run test:real-backend`.
+Set `CODEX_TEST_NATIVE_TOOL_SEARCH=1` when running `npm run test:real-backend` to opt into a hosted Tool Search probe. It verifies the server-side search and load events, a namespaced deferred function call, and the function-output continuation. It uses the selected model and local Codex credentials, so it is intentionally not part of the default smoke suite. For example in PowerShell: `$env:CODEX_TEST_MODEL='gpt-6.3-astra'; $env:CODEX_TEST_NATIVE_TOOL_SEARCH='1'; npm run test:real-backend`.
 
 - `gpt-5.5`, HTTP, low reasoning, disabled prewarm: initial response succeeded; `store: false` ordinary continuation rejected `previous_response_id` and recovered to `PONG` with full input.
 - `gpt-5.5`, WebSocket, medium reasoning, enabled prewarm: identity-free preconnection was claimed by the formal request, the 400 ms prewarm timed out and was discarded, and the next turn reused the response session without fallback.

@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import assert from 'node:assert/strict';
 import { WebSocketServer } from 'ws';
 import { loadBundled, assertEqual } from './testBundleHelper.mjs';
 
@@ -10,12 +11,23 @@ const server = createServer();
 const webSocketServer = new WebSocketServer({ noServer: true });
 const frames = [];
 let upgradeHeaders;
+let nextErrorFrame;
+let httpRequests = 0;
+let advertisedLimit;
+
+server.on('request', (_request, response) => {
+  httpRequests += 1;
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  response.end('data: {"type":"response.completed","response":{"id":"resp_http","status":"completed"}}\n\n');
+});
 
 webSocketServer.on('headers', (headers) => {
+  if (advertisedLimit !== undefined) {
+    headers.push(`x-codex-websocket-max-message-bytes: ${advertisedLimit}`);
+  }
   headers.push('x-codex-turn-state: opaque-sticky-state');
-  headers.push('x-models-etag: models-etag-test');
   headers.push('x-reasoning-included: true');
-  headers.push('openai-model: gpt-test');
+  headers.push('openai-model: gpt-handshake');
 });
 server.on('upgrade', (request, socket, head) => {
   upgradeHeaders = request.headers;
@@ -27,12 +39,27 @@ webSocketServer.on('connection', (webSocket) => {
   webSocket.on('message', (data) => {
     const frame = JSON.parse(data.toString('utf8'));
     frames.push(frame);
+    if (nextErrorFrame) {
+      webSocket.send(JSON.stringify(nextErrorFrame));
+      nextErrorFrame = undefined;
+      return;
+    }
     if (frame.generate === false) {
       webSocket.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_warm', status: 'in_progress' } }));
       webSocket.send(JSON.stringify({ type: 'response.completed', response: { id: 'resp_warm', status: 'completed' } }));
       return;
     }
-    webSocket.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_final', status: 'in_progress' } }));
+    webSocket.send(JSON.stringify({
+      type: 'response.created',
+      headers: { 'OpenAI-Model': 'gpt-top-level' },
+      response: { id: 'resp_final', status: 'in_progress', headers: { 'OpenAI-Model': 'gpt-stream' } }
+    }));
+    webSocket.send(JSON.stringify({
+      type: 'codex.response.metadata', headers: { 'X-Models-ETag': 'models-etag-test' }
+    }));
+    for (const limitName of ['primary', 'secondary']) {
+      webSocket.send(JSON.stringify({ type: 'codex.rate_limits', limit_name: limitName, credits: { balance: 'not-authoritative' } }));
+    }
     webSocket.send(JSON.stringify({
       type: 'response.reasoning_text.delta',
       item_id: 'rs_managed',
@@ -93,6 +120,7 @@ try {
   const presentation = [];
   const turnStates = [];
   const handshakeEvents = [];
+  const rateLimitSignals = [];
   const transportMetrics = [];
   let responseCompleted = false;
   let preparedFormalRequestBeforeCompletion = false;
@@ -132,6 +160,7 @@ try {
     onRawResponseItem: (item) => rawItems.push(item),
     onTurnState: (state) => turnStates.push(state),
     onWebSocketHandshake: (handshake) => handshakeEvents.push(handshake),
+    onCodexRateLimits: (...args) => rateLimitSignals.push(args),
     onTransportMetrics: (metrics) => {
       transportMetrics.push(metrics);
       if (!responseCompleted
@@ -172,7 +201,10 @@ try {
   }]), 'managed WebSocket reasoning item identity');
   assertEqual(rawItems.length, 2, 'raw output items retained');
   assertEqual(turnStates[0], 'opaque-sticky-state', 'turn state captured');
-  assertEqual(handshakeEvents[0].modelsEtag, 'models-etag-test', 'models etag captured');
+  assertEqual(handshakeEvents[0].modelsEtag, undefined, 'upgrade does not invent an ETag');
+  assertEqual(JSON.stringify(rateLimitSignals), '[[]]', 'deduplicate rate-limit hints and never forward event payload');
+  assertEqual(transportMetrics.some((metrics) => metrics.serverModel === 'gpt-stream' && metrics.modelsEtagPresent), true,
+    'stream ETag and effective model are captured, preferring nested over top-level model headers');
   assertEqual(preparedFormalRequestBeforeCompletion, true, 'formal request bytes emitted before completion');
   const formalRequestMetrics = transportMetrics.find((metrics) => metrics.previousResponseIdUsed === true
     && typeof metrics.websocketSerializeMs === 'number');
@@ -306,6 +338,76 @@ try {
   const reconnectEvents = [];
   await streamResponseText({ ...branchRequest, onWebSocketSession: (event) => reconnectEvents.push(event) });
   assertEqual(reconnectEvents[0]?.reused, false, 'idle error forces a new connection');
+
+  const beforeLimit = frames.length;
+  nextErrorFrame = {
+    type: 'error', status: 400,
+    error: { code: 'websocket_connection_limit_reached', message: 'Please retry shortly.' }
+  };
+  await streamResponseText({ ...branchRequest, previousResponseId: undefined, transport: 'auto' });
+  assertEqual(frames.length - beforeLimit, 2, 'connection lifetime code triggers one WebSocket retry');
+
+  const beforeLongDelay = frames.length;
+  nextErrorFrame = {
+    type: 'error', status: 400,
+    error: { code: 'websocket_connection_limit_reached', headers: { 'Retry-After': '60' } },
+    headers: { 'retry-after': '0' }
+  };
+  await assert.rejects(
+    streamResponseText({ ...branchRequest, previousResponseId: undefined, transport: 'auto' }),
+    /WebSocket connection limit reached/
+  );
+  assertEqual(frames.length - beforeLongDelay, 1, 'long nested retry delay suppresses reconnection');
+
+  const beforeRateLimit = frames.length;
+  nextErrorFrame = {
+    type: 'error', status_code: 429,
+    error: { message: 'Please retry shortly.', headers: { 'Retry-After': '0' } }
+  };
+  await streamResponseText({ ...branchRequest, previousResponseId: undefined, transport: 'auto' });
+  assertEqual(frames.length - beforeRateLimit, 2, 'status_code alias is handled as rate limiting');
+
+  nextErrorFrame = {
+    type: 'error', status: 400,
+    error: { code: 'invalid_request_error', message: 'This tool is invalid for this WebSocket request.' }
+  };
+  await assert.rejects(
+    streamResponseText({ ...branchRequest, previousResponseId: undefined, transport: 'auto' }),
+    { message: 'This tool is invalid for this WebSocket request.' }
+  );
+  assertEqual(httpRequests, 0, 'structured errors never fall back to HTTP');
+  advertisedLimit = 2048;
+  const beforeOversize = frames.length;
+  await assert.rejects(streamResponseText({
+    ...branchRequest, previousResponseId: undefined, transport: 'auto',
+    input: [{ type: 'message', role: 'user', content: '\u4e2d'.repeat(500) }]
+  }), /request is \d+ bytes, exceeding the server limit of 2048 bytes/);
+  assertEqual(frames.length, beforeOversize, 'oversize first frame is never sent');
+  assertEqual(httpRequests, 0, 'oversize frame does not change fallback policy');
+  await streamResponseText({ ...branchRequest, previousResponseId: undefined, transport: 'auto' });
+  assertEqual(frames.length, beforeOversize + 1, 'a request within the advertised limit still sends');
+
+  for (const reason of ['interrupted', 'content_filter']) {
+    const beforeIncomplete = frames.length;
+    const failures = [];
+    let completed = 0;
+    nextErrorFrame = {
+      type: 'response.incomplete', response: {
+        id: 'resp_partial', status: 'incomplete', incomplete_details: { reason },
+        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 }
+      }
+    };
+    await assert.rejects(streamResponseText({
+      ...branchRequest, transport: 'auto',
+      onResponseCompleted: () => { completed += 1; },
+      onResponseFailed: (message) => failures.push(message)
+    }), (error) => error.name === 'ResponsesIncompleteError' && error.reason === reason
+      && error.responseId === 'resp_partial' && error.usage?.total_tokens === 12);
+    assertEqual(frames.length, beforeIncomplete + 1, 'incomplete response is not retried');
+    assertEqual(failures.length, 1, 'incomplete response reports failure once');
+    assertEqual(completed, 0, 'incomplete response cannot complete the turn');
+  }
+  assertEqual(httpRequests, 0, 'incomplete WebSocket responses do not fall back');
   console.log('Smoke test passed: managed WebSocket handshake, prewarm, continuation, Turn State, and raw items are correct.');
 } finally {
   disposeReusableResponsesWebSockets();

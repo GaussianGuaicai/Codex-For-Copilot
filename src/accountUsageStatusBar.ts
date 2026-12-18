@@ -7,6 +7,7 @@ import { type CodexLogSink, CodexLogger, createCodexLogger } from './codexLogger
 import { resolveRequestIdentity } from './codexRequestIdentity';
 
 const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+const RATE_LIMIT_SIGNAL_COOLDOWN_MS = 30_000;
 
 interface AccountUsageEntry {
   accountKey: string;
@@ -23,6 +24,7 @@ export class CodexAccountUsageStatusBar implements vscode.Disposable {
   private readonly usageByAccount = new Map<string, AccountUsageEntry>();
   private refreshInFlight?: Promise<void>;
   private refreshPending = false;
+  private lastRateLimitSignalRefreshAt = -Infinity;
   private selectedModel = getProviderConfig().model;
   private showAccountName = getProviderConfig().accountUsageShowAccountName;
   private readonly logger: CodexLogger;
@@ -81,6 +83,15 @@ export class CodexAccountUsageStatusBar implements vscode.Disposable {
     });
 
     return this.refreshInFlight;
+  }
+
+  refreshFromRateLimitSignal(): void {
+    const now = Date.now();
+    if (this.refreshInFlight || now - this.lastRateLimitSignalRefreshAt < RATE_LIMIT_SIGNAL_COOLDOWN_MS) {
+      return;
+    }
+    this.lastRateLimitSignalRefreshAt = now;
+    void this.refresh().catch((error: unknown) => this.logger.error('rate limit signal refresh failed', error));
   }
 
   private async refreshUntilCurrent(): Promise<void> {

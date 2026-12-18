@@ -132,6 +132,24 @@ try {
   assertEqual(fullToolMetadata.tool_namespaces_info.functions.functions.open_file.direct, true, 'direct function metadata');
   assertEqual(fullToolMetadata.tool_namespaces_info.tool_search.functions.tool_search_tool.direct, true, 'Tool Search metadata');
   assertEqual('tool_namespaces_info' in boundedToolMetadata, false, 'compatibility header omits unbounded tool inventory');
+
+  const responseTools = Array.from({ length: 128 }, (_, index) => ({
+    type: 'function', name: `synthetic_workspace_integration_tool_${index}`, parameters: {}
+  }));
+  for (const turnMetadataOverrides of [{ custom_surface: 'vscode' }, { oversized: ['\u4e2d'.repeat(8096)] }]) {
+    const snapshot = buildCodexProtocolSnapshot({
+      identity, turnStartedAtUnixMs,
+      toolPlan: { mode: 'native-hosted', responseTools },
+      settings: { turnMetadataOverrides }
+    });
+    const wireMetadata = snapshot.clientMetadata['x-codex-turn-metadata'];
+    assertEqual(Buffer.byteLength(wireMetadata) <= 8096, true, 'body metadata stays within its byte budget');
+    assertEqual(Buffer.byteLength(snapshot.compatibilityTurnMetadata) <= 8096, true, 'header metadata stays within its byte budget');
+    assertEqual(JSON.parse(wireMetadata).turn_id, identity.turnId, 'oversize fallback retains turn identity');
+    assertEqual(JSON.parse(wireMetadata).custom_surface, turnMetadataOverrides.custom_surface, 'small overrides survive inventory removal');
+    assertEqual(JSON.parse(wireMetadata).tool_namespaces_info, undefined, 'oversize inventory is omitted, not partially reported');
+  }
+  assertEqual(responseTools.length, 128, 'metadata limits do not remove actual tools');
   assertEqual(getCodexCompatibilityProfile('https://chatgpt.com/backend-api/codex/responses', { kind: 'codexAccessToken' }).enabled, true, 'Codex profile enabled');
   assertEqual(getCodexCompatibilityProfile('https://api.openai.com/v1', { kind: 'openaiApiKey' }).enabled, false, 'BYOK profile disabled');
   assertEqual(getCodexCompatibilityProfile('https://gateway.example/v1', { kind: 'openaiApiKey' }, 'custom').enabled, true, 'custom HTTPS profile enabled');
