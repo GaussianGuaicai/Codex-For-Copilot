@@ -2,6 +2,13 @@
 
 This changelog is maintained by Release Please from Conventional Commit titles merged into `master`.
 
+## [1.10.6](https://github.com/GaussianGuaicai/Codex-For-Copilot/compare/v1.10.5...v1.10.6) (2026-12-18)
+
+
+### Bug Fixes
+
+* Align Codex Responses protocol with 0.178.0 ([#141](https://github.com/GaussianGuaicai/Codex-For-Copilot/issues/141)) ([e3c591d](https://github.com/GaussianGuaicai/Codex-For-Copilot/commit/e3c591d5eb30e32c99d09eda09e48eb66a84a14e))
+
 ## [1.10.5](https://github.com/GaussianGuaicai/Codex-For-Copilot/compare/v1.10.4...v1.10.5) (2026-12-15)
 
 
