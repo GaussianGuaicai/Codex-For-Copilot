@@ -307,12 +307,20 @@ function createProviderHarness(CodexModelProvider) {
     warn() {},
     error() {}
   };
+  // Supplies the developer's token through the auth-manager path; the extension itself never
+  // reads Codex CLI tokens from auth.json.
   const authManager = {
     async getStatus() {
       return { accountId };
     },
     async getAccessToken() {
       return accessToken;
+    },
+    async getCredentialSnapshot() {
+      return { source: 'extensionOAuth', accessToken, accountId, accountKey: 'provider-benchmark', revision: 'provider-benchmark', refreshable: false };
+    },
+    async getStoredCredentialSnapshot() {
+      return this.getCredentialSnapshot();
     }
   };
   const provider = new CodexModelProvider(context, outputChannel, undefined, undefined, undefined, authManager);

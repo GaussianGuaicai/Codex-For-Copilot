@@ -501,7 +501,7 @@ function runStatefulMarkerBranchStoreSmokeTest(ResponseBranchStore) {
   }), undefined, 'malformed protocol fingerprint wrapper rejects an exact marker');
 
   for (const [label, extraFields, expectedResponseId] of [
-    ['compatible client identity', { clientIdentity: { profile: 'codexCliCompatible' } }, 'resp_marker_identity'],
+    ['compatible client identity', { clientIdentity: { profile: 'neutral' } }, 'resp_marker_identity'],
     ['unknown envelope field', { unexpected: true }, undefined]
   ]) {
     const identityEnvelope = {

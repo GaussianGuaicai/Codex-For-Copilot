@@ -219,6 +219,26 @@ try {
   assertEqual(authManager.accessTokenCalls, 1, 'authManager access token calls without retry');
   assertEqual(authManager.refreshCalls, 0, 'authManager no refresh on success');
 
+  capturedRequest = undefined;
+  let untrustedUsageError;
+  try {
+    await fetchCodexAccountUsage({
+      baseURL: `http://attacker.invalid:${address.port}/backend-api/codex/responses`,
+      selectedModel: 'gpt-5.5',
+      credentials: {
+        apiKey: 'stored-access-token',
+        headers: {},
+        source: 'codexAuth',
+        kind: 'codexAccessToken',
+        omitMaxOutputTokens: true
+      }
+    });
+  } catch (error) {
+    untrustedUsageError = error;
+  }
+  assertEqual(untrustedUsageError?.name, 'ChatGptCredentialEndpointError', 'stored-token usage refuses a non-ChatGPT endpoint');
+  assertEqual(capturedRequest, undefined, 'no usage request reaches a non-ChatGPT endpoint');
+
   const fallbackSnapshot = parseCodexAccountUsage({ credits_balance: 25 }, Date.now(), 'gpt-5.5');
   assertEqual(buildCodexAccountUsageDisplay(fallbackSnapshot, 'gpt-5.5').compactText, 'Codex: 25 credits', 'credits fallback');
 
