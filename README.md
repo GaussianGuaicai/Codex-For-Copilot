@@ -173,4 +173,8 @@ This preference remains remote after [VS Code fixes the routing bug](https://git
 
 ## License
 
-[MIT](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+Project material for which Gaussian holds the applicable copyright is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), a source-available license, not an OSI-approved open-source license.
+
+Third-party contributions and upstream material remain under their applicable original licenses, including the [previous MIT license](LICENSE-MIT). This change does not revoke permissions already granted under MIT.
