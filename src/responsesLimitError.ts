@@ -41,7 +41,7 @@ export function toChatLimitError(error: ResponsesQuotaExceededError | ResponsesR
   const quota = error instanceof ResponsesQuotaExceededError;
   const retryHint = getRetryHint(error.message);
   const message = quota
-    ? `Codex usage limit reached. ${retryHint ?? 'Try again after your usage resets'}, or switch accounts.`
+    ? `Codex usage limit reached. ${retryHint ?? 'Try again after your usage resets'}.`
     : `Codex is temporarily rate limited. ${retryHint ?? 'Try again shortly'}.`;
   const result = new Error(message);
   result.name = quota ? 'ChatQuotaExceeded' : 'ChatRateLimited';

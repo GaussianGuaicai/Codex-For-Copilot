@@ -1,5 +1,6 @@
 import { CodexAuthManager } from './codexAuthManager';
 import { ReauthRequiredError } from './codexAuthTypes';
+import { assertChatGptCredentialEndpoint } from '../secrets';
 
 export async function codexFetch(
   authManager: CodexAuthManager,
@@ -8,6 +9,8 @@ export async function codexFetch(
   performFetch: typeof fetch = fetch,
   accountKey?: string
 ): Promise<Response> {
+  // Check the destination before a token is read, refreshed, or attached.
+  assertChatGptCredentialEndpoint(input);
   const compatibleManager = authManager as CodexAuthManager & {
     getAccessToken?: (accountKey?: string) => Promise<string>;
     refreshAfter401?: (accountKey?: string) => Promise<void>;

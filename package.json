@@ -40,8 +40,8 @@
     "test:real-backend": "node test/realBackendProbe.mjs",
     "test:benchmark-backend": "node test/benchmarkBackend.mjs",
     "test:benchmark-provider": "node test/benchmarkProviderBackend.mjs",
-    "test:codex-parity": "node test/smokeCodexProtocol.mjs && node test/smokeCodexIdentity.mjs && node test/smokeCodexRequestBuilder.mjs && node test/smokeHostedWebSearch.mjs && node test/smokeWebSearchFallback.mjs && node test/smokeCodexToolSchemaCache.mjs && node test/smokeCodexTurnLifecycle.mjs && node test/smokeCodexHttpLifecycle.mjs && node test/smokeCodexWebSocketLifecycle.mjs && node test/smokeCodexWebSocketListenerOrdering.mjs && node test/smokeCodexPreconnection.mjs && node test/smokeCodexPrewarmBudget.mjs && node test/smokeCodexCancellation.mjs && node test/smokeCodexFallback.mjs && node test/smokeCodexCompression.mjs && node test/smokeNativeToolPolicy.mjs && node test/smokeNativeToolCatalog.mjs && node test/smokeNativeToolNamespaces.mjs && node test/smokeNativeToolCallMapper.mjs && node test/smokeNativeToolSearchEvents.mjs && node test/smokeNativeToolSearchLogging.mjs && node test/smokeNativeToolContinuation.mjs && node test/smokeNativeToolFallback.mjs && node test/smokeNativeToolOptIn.mjs && node test/smokeNativeToolGroupingBridge.mjs && node test/smokeNativeToolSearchStatus.mjs",
-    "test:smoke": "npm run test:codex-parity && node test/smokeCodexLogger.mjs && node test/smokeReasoningEffort.mjs && node test/smokeReasoningEffortSession.mjs && node test/smokeCodexLatency.mjs && node test/smokeStreamPresenter.mjs && node test/smokeReasoningStreamPresenter.mjs && node test/smokeCodexModelCache.mjs && node test/smokeResponsesClient.mjs && node test/smokeProviderFallback.mjs && node test/smokeConversationReuse.mjs && node test/smokeAccountUsage.mjs && node test/smokeAuth.mjs",
+    "test:codex-parity": "node test/smokeCodexProtocol.mjs && node test/smokeCodexIdentity.mjs && node test/smokeCodexRequestBuilder.mjs && node test/smokeHostedWebSearch.mjs && node test/smokeWebSearchTool.mjs && node test/smokeCodexToolSchemaCache.mjs && node test/smokeCodexTurnLifecycle.mjs && node test/smokeCodexHttpLifecycle.mjs && node test/smokeCodexWebSocketLifecycle.mjs && node test/smokeCodexWebSocketListenerOrdering.mjs && node test/smokeCodexPreconnection.mjs && node test/smokeCodexPrewarmBudget.mjs && node test/smokeCodexCancellation.mjs && node test/smokeCodexFallback.mjs && node test/smokeCodexCompression.mjs && node test/smokeNativeToolPolicy.mjs && node test/smokeNativeToolCatalog.mjs && node test/smokeNativeToolNamespaces.mjs && node test/smokeNativeToolCallMapper.mjs && node test/smokeNativeToolSearchEvents.mjs && node test/smokeNativeToolSearchLogging.mjs && node test/smokeNativeToolContinuation.mjs && node test/smokeNativeToolFallback.mjs && node test/smokeNativeToolOptIn.mjs && node test/smokeNativeToolGroupingBridge.mjs && node test/smokeNativeToolSearchStatus.mjs",
+    "test:smoke": "npm run test:codex-parity && node test/smokeCodexLogger.mjs && node test/smokeReasoningEffort.mjs && node test/smokeReasoningEffortSession.mjs && node test/smokeCodexLatency.mjs && node test/smokeStreamPresenter.mjs && node test/smokeReasoningStreamPresenter.mjs && node test/smokeCodexModelCache.mjs && node test/smokeResponsesClient.mjs && node test/smokeProviderFallback.mjs && node test/smokeConversationReuse.mjs && node test/smokeAccountUsage.mjs && node test/smokeAccountLimitsView.mjs && node test/smokeAuth.mjs",
     "watch": "tsc -watch -p ./",
     "vscode:prepublish": "npm run compile"
   },
@@ -69,7 +69,7 @@
           {
             "id": "connectAccount",
             "title": "Connect your account",
-            "description": "Sign in with ChatGPT, or use account management to import Codex CLI credentials, use a device code, or set an API key.\n[Sign in with ChatGPT](command:codexForCopilot.auth.signInWithChatGPT)\n[Manage credentials](command:codexModelProvider.manage)",
+            "description": "Sign in with ChatGPT, or use account management to sign in with a device code or set an API key.\n[Sign in with ChatGPT](command:codexForCopilot.auth.signInWithChatGPT)\n[Manage credentials](command:codexModelProvider.manage)",
             "media": {
               "image": "assets/codex-for-copilot.png",
               "altText": "Codex for Copilot logo"
@@ -99,10 +99,7 @@
     "authentication": [
       {
         "id": "codex-for-copilot",
-        "label": "Codex for Copilot",
-        "authorizationServerGlobs": [
-          "https://auth.openai.com/*"
-        ]
+        "label": "Codex for Copilot"
       }
     ],
     "languageModelChatProviders": [
@@ -116,22 +113,14 @@
       {
         "name": "codexForCopilot_webSearch",
         "displayName": "Web Search",
-        "modelDescription": "Search the web for up-to-date information.",
-        "userDescription": "Search the web for up-to-date information.",
+        "modelDescription": "Search the web for up-to-date information. Works only with Codex for Copilot models; any other caller gets an error and no search runs.",
+        "userDescription": "Search the web for up-to-date information with Codex models.",
         "canBeReferencedInPrompt": true,
         "toolReferenceName": "webSearch",
         "icon": "$(globe)",
         "inputSchema": {
           "type": "object",
-          "properties": {
-            "query": {
-              "type": "string",
-              "description": "The web search query."
-            }
-          },
-          "required": [
-            "query"
-          ],
+          "properties": {},
           "additionalProperties": false
         },
         "tags": [
@@ -190,10 +179,6 @@
         "title": "Codex: Show Effective Protocol"
       },
       {
-        "command": "codexForCopilot.auth.importAuthJson",
-        "title": "Codex for Copilot: Import Codex auth.json"
-      },
-      {
         "command": "codexForCopilot.auth.signOut",
         "title": "Codex for Copilot: Sign Out (All Accounts)"
       },
@@ -223,11 +208,13 @@
       "properties": {
         "codexModelProvider.baseURL": {
           "type": "string",
+          "scope": "application",
           "default": "https://chatgpt.com/backend-api/codex/responses",
           "description": "ChatGPT Codex backend URL used for both /responses and /models discovery."
         },
         "codexModelProvider.clientVersion": {
           "type": "string",
+          "scope": "application",
           "default": "999.0.0",
           "description": "Advanced override for the client_version query parameter used only when discovering upstream models; independent of the Codex protocol version.",
           "tags": [
@@ -236,6 +223,7 @@
         },
         "codexModelProvider.credentialsSource": {
           "type": "string",
+          "scope": "application",
           "default": "auto",
           "enum": [
             "auto",
@@ -243,8 +231,8 @@
             "secretStorage"
           ],
           "enumDescriptions": [
-            "Prefer ChatGPT credentials stored by the extension, then a read-only ~/.codex/auth.json fallback, then the API key saved in VS Code SecretStorage.",
-            "Only use ChatGPT credentials stored by the extension or the read-only ~/.codex/auth.json fallback.",
+            "Prefer ChatGPT credentials stored by the extension, then an OPENAI_API_KEY from ~/.codex/auth.json, then the API key saved in VS Code SecretStorage.",
+            "Only use ChatGPT credentials stored by the extension, or an OPENAI_API_KEY from ~/.codex/auth.json.",
             "Only use the API key saved with 'Codex: Set API Key'."
           ],
           "description": "Select which credential source the provider uses."
@@ -309,11 +297,13 @@
         },
         "codexModelProvider.webSearchExternalAccess": {
           "type": "boolean",
+          "scope": "application",
           "default": true,
           "description": "Allow hosted Web Search to fetch live internet content. Disable this to use only cached or indexed content."
         },
         "codexModelProvider.webSearchContextSize": {
           "type": "string",
+          "scope": "application",
           "default": "default",
           "enum": [
             "default",
@@ -331,6 +321,7 @@
         },
         "codexModelProvider.webSearchAllowedDomains": {
           "type": "array",
+          "scope": "application",
           "default": [],
           "items": {
             "type": "string",
@@ -364,6 +355,7 @@
         },
         "codexModelProvider.protocolProfile": {
           "type": "string",
+          "scope": "application",
           "default": "auto",
           "enum": [
             "auto",
@@ -384,16 +376,15 @@
         },
         "codexModelProvider.requestIdentityProfile": {
           "type": "string",
+          "scope": "application",
           "default": "extension",
           "enum": [
             "extension",
-            "codexCliCompatible",
             "neutral",
             "custom"
           ],
           "enumDescriptions": [
             "Identify requests as Codex For Copilot.",
-            "Use a client identity compatible with the pinned Codex CLI protocol baseline.",
             "Do not add Codex For Copilot branding while preserving required Codex protocol fields.",
             "Use the configured custom client identity."
           ],
@@ -401,6 +392,7 @@
         },
         "codexModelProvider.customRequestIdentity": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "properties": {
             "originator": {
@@ -425,21 +417,23 @@
             }
           },
           "additionalProperties": false,
-          "description": "Validated client identity fields used only by the custom request identity profile."
+          "description": "Validated client identity fields used only by the custom request identity profile. Values that claim an OpenAI client (Codex, ChatGPT, or OpenAI product names, or Codex agent paths) are ignored."
         },
         "codexModelProvider.headerOverrides": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Additional or replacement request headers. Authentication, transport invariants, and Turn State are always protected; generated identity headers require unsafe overrides.",
+          "description": "Additional or replacement request headers. Authentication, transport invariants, and Turn State are always protected; generated identity headers require unsafe overrides. originator and User-Agent values that claim an OpenAI client are always ignored.",
           "tags": [
             "advanced"
           ]
         },
         "codexModelProvider.clientMetadataOverrides": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "additionalProperties": {
             "type": "string",
@@ -452,6 +446,7 @@
         },
         "codexModelProvider.turnMetadataOverrides": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "description": "Extra fields merged into the canonical x-codex-turn-metadata snapshot. Codex-owned identity and tool fields require unsafe overrides.",
           "tags": [
@@ -460,6 +455,7 @@
         },
         "codexModelProvider.omitGeneratedHeaders": {
           "type": "array",
+          "scope": "application",
           "default": [],
           "items": {
             "type": "string"
@@ -472,6 +468,7 @@
         },
         "codexModelProvider.allowUnsafeProtocolOverrides": {
           "type": "boolean",
+          "scope": "application",
           "default": false,
           "description": "Allow advanced overrides of generated Codex identity fields. Credentials, WebSocket security headers, transport invariants, and Turn State remain protected.",
           "tags": [
@@ -508,6 +505,7 @@
         },
         "codexModelProvider.model": {
           "type": "string",
+          "scope": "application",
           "default": "gpt-5.5",
           "description": "Fallback model ID used only when upstream model discovery is unavailable.",
           "tags": [
@@ -543,8 +541,9 @@
         },
         "codexModelProvider.includeHiddenModels": {
           "type": "boolean",
+          "scope": "application",
           "default": false,
-          "description": "Include every otherwise callable model that the upstream catalog marks hidden. API-key compatibility filtering still applies.",
+          "description": "Not recommended. Also list models that the upstream catalog marks hidden. Hidden models are not offered for general use: they may be internal, experimental, or retired, and can stop working without notice. API-key compatibility filtering still applies.",
           "tags": [
             "advanced"
           ]
@@ -562,6 +561,7 @@
         },
         "codexModelProvider.modelAliases": {
           "type": "object",
+          "scope": "application",
           "default": {},
           "additionalProperties": {
             "type": "string"
@@ -573,12 +573,14 @@
         },
         "codexModelProvider.instructions": {
           "type": "string",
+          "scope": "application",
           "default": "You are a helpful coding assistant integrated with VS Code.",
           "description": "Top-level Responses API instructions. Sent with every request.",
           "editPresentation": "multilineText"
         },
         "codexModelProvider.defaultServiceTier": {
           "type": "string",
+          "scope": "application",
           "default": "auto",
           "enum": [
             "auto",

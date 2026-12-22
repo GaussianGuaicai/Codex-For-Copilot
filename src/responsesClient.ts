@@ -21,6 +21,7 @@ import type { CodexAuthManager } from './auth/codexAuthManager';
 import { codexFetch } from './auth/codexAuthRequest';
 import { proxyAwareFetch } from './proxyFetch';
 import { resolveProxyForURL } from './proxy';
+import { assertChatGptCredentialEndpoint, type ApiCredentials } from './secrets';
 import {
   buildCodexWebSocketPreconnectHeaders,
   buildCodexRequestHeaders,
@@ -136,6 +137,8 @@ export class ResponsesIncompleteError extends Error {
 export interface CountInputTokensOptions {
   baseURL: string;
   apiKey: string;
+  /** 'codexAccessToken' marks apiKey as a ChatGPT token that may only reach an allowed endpoint. */
+  credentialKind?: ApiCredentials['kind'];
   headers?: Record<string, string>;
   authManager?: CodexAuthManager;
   accountKey?: string;
@@ -147,6 +150,8 @@ export interface CountInputTokensOptions {
 export interface StreamResponseTextOptions {
   baseURL: string;
   apiKey: string;
+  /** 'codexAccessToken' marks apiKey as a ChatGPT token that may only reach an allowed endpoint. */
+  credentialKind?: ApiCredentials['kind'];
   headers?: Record<string, string>;
   authManager?: CodexAuthManager;
   accountKey?: string;
@@ -217,6 +222,8 @@ export interface StreamResponseTextOptions {
 export interface PreconnectCodexResponsesWebSocketOptions {
   baseURL: string;
   apiKey: string;
+  /** 'codexAccessToken' marks apiKey as a ChatGPT token that may only reach an allowed endpoint. */
+  credentialKind?: ApiCredentials['kind'];
   headers?: Record<string, string>;
   compatibilityProfile: CodexCompatibilityProfile;
   authIdentity: string;
@@ -932,7 +939,7 @@ function isSafePrewarmContinuationMiss(
     && isResponsesContinuationMissPayload(event);
 }
 
-function createReusableWebSocketSession(options: Pick<StreamResponseTextOptions, 'apiKey' | 'baseURL' | 'headers'>): ReusableResponsesWebSocketSession {
+function createReusableWebSocketSession(options: Pick<StreamResponseTextOptions, 'apiKey' | 'baseURL' | 'headers' | 'credentialKind'>): ReusableResponsesWebSocketSession {
   const client = createOpenAIClient(options);
   const socketOptions = createResponsesWsOptions(options.headers, options.baseURL);
 
@@ -1043,10 +1050,19 @@ function evictReusableWebSocketSessions(): void {
   }
 }
 
+/** ChatGPT tokens, managed or stored, may only be attached to an allowed endpoint. */
+function assertCredentialEndpoint(options: Pick<StreamResponseTextOptions, 'baseURL' | 'authManager' | 'credentialKind'>): void {
+  if (options.authManager || options.credentialKind === 'codexAccessToken') {
+    assertChatGptCredentialEndpoint(normalizeBaseURL(options.baseURL));
+  }
+}
+
 function createOpenAIClient(
-  options: Pick<StreamResponseTextOptions, 'apiKey' | 'baseURL' | 'headers' | 'authManager' | 'accountKey' | 'compatibilityProfile' | 'requestCompression' | 'onTransportMetrics'>,
+  options: Pick<StreamResponseTextOptions, 'apiKey' | 'baseURL' | 'headers' | 'authManager' | 'accountKey' | 'credentialKind' | 'compatibilityProfile' | 'requestCompression' | 'onTransportMetrics'>,
   defaultHeaders?: Record<string, string>
 ): OpenAI {
+  // The SDK attaches the token to both HTTP and WebSocket requests for this base URL.
+  assertCredentialEndpoint(options);
   const compressedFetch = createCodexFetchAdapter({
     endpointKey: options.compatibilityProfile?.endpointKey ?? normalizeBaseURL(options.baseURL),
     compatibilityEnabled: options.compatibilityProfile?.enabled ?? false,
@@ -1789,6 +1805,7 @@ async function waitForRetryDelay(delayMs: number | undefined, signal: AbortSigna
 }
 
 export async function countInputTokens(options: CountInputTokensOptions): Promise<number> {
+  assertCredentialEndpoint(options);
   const init = {
     method: 'POST',
     headers: {
@@ -1921,7 +1938,7 @@ export function normalizeResponsesError(error: unknown, baseURL: string): Error 
 
   if (error instanceof AuthenticationError) {
     return new Error(
-      `Responses API authentication failed. Check the stored API key or ~/.codex/auth.json credentials.${formatRequestId(error)} ${error.message}`.trim(),
+      `Responses API authentication failed. Check the stored API key, or sign in with ChatGPT again.${formatRequestId(error)} ${error.message}`.trim(),
       { cause: error }
     );
   }
@@ -1949,7 +1966,7 @@ export function normalizeResponsesError(error: unknown, baseURL: string): Error 
 
   if (message.includes('401') || /unauthorized|invalid api key/i.test(message)) {
     return new Error(
-      `Responses API authentication failed. Check the stored API key or ~/.codex/auth.json credentials. ${message}`,
+      `Responses API authentication failed. Check the stored API key, or sign in with ChatGPT again. ${message}`,
       { cause: error instanceof Error ? error : undefined }
     );
   }

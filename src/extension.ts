@@ -6,8 +6,6 @@ import { CodexAuthLock } from './auth/codexAuthLock';
 import { CodexAuthManager } from './auth/codexAuthManager';
 import { CodexAuthenticationProvider, CODEX_AUTHENTICATION_PROVIDER_ID } from './auth/codexAuthenticationProvider';
 import { CodexSecretStore } from './auth/codexSecretStore';
-import { pickLocalAuthJson } from './auth/codexLocalAuthFile';
-import { InvalidAuthJsonError } from './auth/codexAuthTypes';
 import { createCodexLogger } from './codexLogger';
 import { getProviderConfig } from './config';
 import { clearApiKey, setApiKey } from './secrets';
@@ -19,7 +17,6 @@ import {
 } from './nativeToolSearch/nativeToolGroupingBridge';
 import { getNativeToolSearchRuntimeStatus } from './nativeToolSearch/nativeToolSearchStatus';
 import { getLastEffectiveCodexProtocol } from './codexProtocol';
-import { CodexIdentityManager } from './codexIdentity';
 import { registerWebSearchTool } from './hostedTools/webSearchTool';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -60,7 +57,6 @@ export function activate(context: vscode.ExtensionContext): void {
   logger.debug('extension.model-provider-registered', {
     activationMs: Math.round(performance.now() - activationStartedAt)
   });
-  const webSearchIdentityManager = new CodexIdentityManager(context.globalState);
 
   context.subscriptions.push(authManager, authManager.onDidChangeAuth((event) => {
     logger.child('auth').info('auth.changed', { reason: event.reason, accountKey: event.accountKey });
@@ -78,11 +74,7 @@ export function activate(context: vscode.ExtensionContext): void {
       authenticationProvider,
       { supportsMultipleAccounts: true }
     ),
-    registerWebSearchTool({
-      context,
-      authManager,
-      createIdentity: () => webSearchIdentityManager.createThread()
-    }),
+    registerWebSearchTool(),
     vscode.commands.registerCommand('codexModelProvider.openDebugLogs', () => {
       logger.debug('command.open-logs');
       outputChannel.show(true);
@@ -108,21 +100,6 @@ export function activate(context: vscode.ExtensionContext): void {
       await clearApiKey(context);
       logger.child('command').info('api-key.cleared');
       vscode.window.showInformationMessage('Responses API key cleared.');
-    }),
-    vscode.commands.registerCommand('codexForCopilot.auth.importAuthJson', async () => {
-      try {
-        const accountKey = await importCodexAuthJsonInteractive(authManager);
-        if (!accountKey) {
-          return;
-        }
-        const status = await authManager.getStatus(accountKey);
-        const suffix = status.email ? ` for ${status.email}` : '';
-        vscode.window.showInformationMessage(`Codex credentials imported${suffix}.`);
-      } catch (error) {
-        logger.child('command').error('auth.import.failed', error);
-        const message = error instanceof InvalidAuthJsonError ? error.message : 'Failed to import Codex auth.json.';
-        vscode.window.showErrorMessage(message);
-      }
     }),
     vscode.commands.registerCommand('codexForCopilot.auth.signOut', async () => {
       const accounts = await authManager.listAccounts();
@@ -220,8 +197,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const method = await vscode.window.showQuickPick(
         [
           { label: 'Sign in with ChatGPT', description: 'Open the ChatGPT website in your browser', id: 'browser' as const },
-          { label: 'Sign in with Device Code', description: 'Authorize with a one-time device code', id: 'device' as const },
-          { label: 'Import Codex auth.json', description: 'Load credentials from an exported auth.json file', id: 'import' as const }
+          { label: 'Sign in with Device Code', description: 'Authorize with a one-time device code', id: 'device' as const }
         ],
         { title: 'Add Codex Account', placeHolder: 'Choose how to sign in to the new account' }
       );
@@ -229,23 +205,15 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       try {
-        let accountKey: string | undefined;
-        if (method.id === 'browser') {
-          accountKey = await authManager.signInWithBrowser();
-        } else if (method.id === 'device') {
-          accountKey = await authManager.signInWithDeviceCode();
-        } else {
-          accountKey = await importCodexAuthJsonInteractive(authManager);
-          if (!accountKey) {
-            return;
-          }
-        }
+        const accountKey = method.id === 'browser'
+          ? await authManager.signInWithBrowser()
+          : await authManager.signInWithDeviceCode();
         await authManager.switchAccount(accountKey);
         const status = await authManager.getStatus(accountKey);
         vscode.window.showInformationMessage(`Added Codex account${status.email ? ` ${status.email}` : ''} and set it active.`);
       } catch (error) {
         logger.child('command').error('auth.add-account.failed', error);
-        const message = error instanceof InvalidAuthJsonError ? error.message : (error instanceof Error ? error.message : 'Adding a Codex account failed.');
+        const message = error instanceof Error ? error.message : 'Adding a Codex account failed.';
         vscode.window.showErrorMessage(message);
       }
     }),
@@ -260,7 +228,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('codexModelProvider.manage', async () => {
       const action = await vscode.window.showQuickPick(
-        ['Sign in with ChatGPT', 'Add Codex Account', 'Switch Codex Account', 'Remove Codex Account', 'Sign in with Device Code', 'Show Auth Status', 'Sign Out (All Accounts)', 'Import Codex auth.json', 'Refresh Account Limits', 'Enable Native Tool Search', 'Use VS Code Virtual Tool Groups', 'Show Native Tool Search Status', 'Show Effective Protocol', 'Open Debug Logs', 'Set API Key', 'Clear API Key', 'Open Settings'],
+        ['Sign in with ChatGPT', 'Add Codex Account', 'Switch Codex Account', 'Remove Codex Account', 'Sign in with Device Code', 'Show Auth Status', 'Sign Out (All Accounts)', 'Refresh Account Limits', 'Enable Native Tool Search', 'Use VS Code Virtual Tool Groups', 'Show Native Tool Search Status', 'Show Effective Protocol', 'Open Debug Logs', 'Set API Key', 'Clear API Key', 'Open Settings'],
         { title: 'Codex' }
       );
 
@@ -272,8 +240,6 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.commands.executeCommand('codexForCopilot.auth.switchAccount');
       } else if (action === 'Remove Codex Account') {
         await vscode.commands.executeCommand('codexForCopilot.auth.removeAccount');
-      } else if (action === 'Import Codex auth.json') {
-        await vscode.commands.executeCommand('codexForCopilot.auth.importAuthJson');
       } else if (action === 'Show Auth Status') {
         await vscode.commands.executeCommand('codexForCopilot.auth.showStatus');
       } else if (action === 'Sign Out (All Accounts)') {
@@ -311,6 +277,7 @@ export function activate(context: vscode.ExtensionContext): void {
       'Native Tool Search was previously enabled, but its opt-in setting could not be migrated. Run Codex: Enable Native Tool Search to try again.'
     );
   });
+  void removeCodexCliCredentials(authManager, logger.child('auth'));
   void authManager.startPeriodicRefresh();
 }
 
@@ -338,39 +305,34 @@ function sanitizeLockKey(accountKey: string): string {
   return accountKey.replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
-/** Prompt for an auth.json file and import it, returning the new account key (or undefined if cancelled). */
-async function importCodexAuthJsonInteractive(authManager: CodexAuthManager): Promise<string | undefined> {
-  if (vscode.env.remoteName) {
-    const source = await vscode.window.showQuickPick(
-      ['Local computer', 'Remote workspace'],
-      { title: 'Import Codex auth.json', placeHolder: 'Where is the auth.json file?' }
-    );
-    if (!source) return undefined;
-    if (source === 'Local computer') {
-      const raw = await pickLocalAuthJson();
-      return raw === undefined ? undefined : authManager.importAuthJson(raw);
+const CODEX_CLI_CREDENTIALS_REMOVED_MESSAGE = 'Codex for Copilot no longer uses credentials imported from the Codex CLI\'s auth.json, '
+  + 'so it removed its copy of them. Your Codex CLI sign-in is unchanged.';
+
+/** Delete stored Codex CLI credentials once, and tell the user how to sign in instead. */
+async function removeCodexCliCredentials(authManager: CodexAuthManager, logger: ReturnType<typeof createCodexLogger>): Promise<void> {
+  try {
+    if (await authManager.removeCodexCliCredentials() === 0) {
+      return;
     }
+  } catch (error) {
+    logger.warn('auth.codex-cli-credentials-removal-failed', { error });
+    return;
   }
-  const selected = await vscode.window.showOpenDialog({
-    title: 'Import Codex auth.json',
-    canSelectFiles: true,
-    canSelectFolders: false,
-    canSelectMany: false,
-    filters: { JSON: ['json'] }
-  });
-  const uri = selected?.[0];
-  if (!uri) {
-    return undefined;
+  const remaining = (await authManager.listAccounts()).length;
+  const message = remaining > 0
+    ? `${CODEX_CLI_CREDENTIALS_REMOVED_MESSAGE} Your other Codex for Copilot accounts are unaffected.`
+    : `${CODEX_CLI_CREDENTIALS_REMOVED_MESSAGE} Sign in with ChatGPT to keep using your ChatGPT plan here.`;
+  const action = await vscode.window.showInformationMessage(message, 'Sign in with ChatGPT');
+  if (action === 'Sign in with ChatGPT') {
+    await vscode.commands.executeCommand('codexForCopilot.auth.signInWithChatGPT');
   }
-  const raw = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
-  return authManager.importAuthJson(raw);
 }
 
 async function pickAccount(
   authManager: CodexAuthManager,
   title: string,
   placeHolder: string
-): Promise<{ accountKey: string; email?: string; source: 'extensionOAuth' | 'importedAuthJson' | 'legacyCodexFile'; isActive: boolean } | undefined> {
+): Promise<{ accountKey: string; email?: string; source: 'extensionOAuth'; isActive: boolean } | undefined> {
   const accounts = await authManager.listAccounts();
   if (accounts.length === 0) {
     vscode.window.showInformationMessage('No Codex accounts are configured. Use "Add Codex Account" to sign in.');
@@ -390,11 +352,9 @@ function accountDisplayName(account: { email?: string }): string {
   return account.email ?? 'ChatGPT account';
 }
 
-function credentialSourceLabel(source: 'extensionOAuth' | 'importedAuthJson' | 'legacyCodexFile'): string {
+function credentialSourceLabel(source: 'extensionOAuth'): string {
   switch (source) {
     case 'extensionOAuth': return 'ChatGPT sign-in';
-    case 'importedAuthJson': return 'Imported auth.json';
-    case 'legacyCodexFile': return 'Legacy Codex credentials';
   }
 }
 

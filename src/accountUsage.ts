@@ -1,5 +1,5 @@
 import { normalizeBaseURL } from './responsesClient';
-import type { ApiCredentials } from './secrets';
+import { assertChatGptCredentialEndpoint, type ApiCredentials } from './secrets';
 import { codexFetch } from './auth/codexAuthRequest';
 import { applyClientIdentityHeaders } from './codexProtocol';
 import type { ResolvedRequestIdentity } from './codexRequestIdentity';
@@ -59,11 +59,13 @@ export async function fetchCodexAccountUsage(options: {
   clientIdentity?: ResolvedRequestIdentity;
 }): Promise<CodexAccountUsageSnapshot> {
   if (options.credentials.kind !== 'codexAccessToken') {
-    throw new Error('Codex account usage can only be queried with ~/.codex/auth.json access token credentials.');
+    throw new Error('Codex account usage can only be queried with ChatGPT sign-in credentials.');
   }
 
   const errors: string[] = [];
   for (const usageURL of getCodexAccountUsageURLs(options.baseURL)) {
+    // Usage requests always carry a ChatGPT token, including the stored-token path below.
+    assertChatGptCredentialEndpoint(usageURL);
     const headers = {
       Accept: 'application/json',
       ...options.credentials.headers

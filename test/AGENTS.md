@@ -7,6 +7,7 @@
 ## Key Files
 
 - `smokeResponsesClient.mjs`: local mock coverage for HTTP transport, WebSocket transport, WebSocket-to-HTTP fallback, and reasoning-item identity.
+- `smokeAccountLimitsView.mjs`: account-limits view coverage proving it reports usage without switching accounts.
 - `smokeAuth.mjs`: local coverage for OAuth credential parsing, multi-owner account storage, token refresh, and the VS Code authentication-session lifecycle.
 - `extensionHostSmoke.cjs`: asserts the manifest declares the Codex VS Code AuthenticationProvider before exercising the language-model boundary.
 - `smokeCodexRequestBuilder.mjs`: request-shape coverage, including configured-instruction preservation for requests with function tools.
@@ -31,15 +32,15 @@
 - Boundary batching tests must verify fewer reports without losing text, splitting surrogate pairs, retaining timers, or changing subsequent normal playback.
 - Provider integration must cover large sanitized arguments, multiple tool boundaries, live Trace gating, and deferred telemetry based on the immutable serialized replay snapshot.
 - Prefer narrow transport semantics checks over broad suites.
-- Authentication smoke coverage must verify that a native ChatGPT sign-in adds a VS Code session, a token refresh changes it, and sign-out removes it.
-- Authentication smoke coverage must preserve distinct local storage keys for different ChatGPT users sharing a workspace, while re-importing one verified owner updates its existing key.
+- Authentication smoke coverage must verify that a native ChatGPT sign-in adds a VS Code session, a token refresh changes it, and sign-out removes it, and that no session carries a stored ChatGPT access token.
+- Authentication smoke coverage must preserve distinct local storage keys for different ChatGPT users sharing a workspace, while signing in again as one verified owner updates its existing key.
 - Inactive-account usage reads must use stored credentials without invoking the refresh-and-retry path; only the active account may refresh while loading account limits.
 - Authentication-provider session enumeration must use stored snapshots so account switching never refreshes unrelated credentials.
 - Logging smoke coverage must assert local account keys are hashed alongside existing credential and request identifier redaction.
 - Loopback OAuth smoke coverage must verify the callback response closes the browser connection, success is shown only after credential persistence, token-exchange failures reach the browser, and login completion is not blocked by callback-server cleanup.
 - Keep HTTP and WebSocket assertions aligned so transport parity regressions are caught in one place.
 - Overload retry coverage must include SDK WebSocket errors, managed connections, exhaustion, cancellation, visible output, and non-overload failures.
-- Web Search coverage must prove Codex strips the `{ query }` schema into the hosted `web_search` tool, the fallback executor sends one isolated streamed (`stream: true`) hosted `web_search` request, and returned sources are sanitized and deduplicated.
+- Web Search coverage must prove Codex swaps the no-argument `#webSearch` tool for the hosted `web_search` tool, returned sources are sanitized and deduplicated, and invoking the tool directly is refused without sending a request.
 - An in-band `Model not found` error for the requested model must not make `auto` issue an HTTP fallback request.
 - Keep branch reuse semantics deterministic: append-only reuse, fork reset, and tool-change busting should be covered by local smoke tests.
 - Stateful-marker coverage must accept optional `clientIdentity` fingerprint metadata while rejecting unknown wrapper fields, changed identities, and tampered snapshot requests in `smokeConversationReuse.mjs`.
@@ -71,3 +72,4 @@
 - Continuation state tests must prove snapshot mutation cannot leak back into the stored branch state.
 - Account-usage smoke tests must cover root `spend_control.individual_limit` precedence over additional model windows, rate-limit-bucket Credit budgets, dynamic server-provided rate-window labels, legacy balance fallback, and malformed Credit-budget fallback without a real account request.
 - Account-usage request smoke coverage must verify configured identity headers override the credential-default user agent.
+- Usage-limit messages and the account-limits view must never suggest or offer switching accounts as a way past a limit; account switching stays in its own command.

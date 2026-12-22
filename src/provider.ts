@@ -38,7 +38,7 @@ import {
   type ResponseBranchReuseEnvelope,
   type ResponseBranchToolSignatures
 } from './responseBranchStore';
-import { getApiCredentials } from './secrets';
+import { getApiCredentials, isOfficialChatGptEndpoint, missingCredentialsMessage } from './secrets';
 import type { CodexAuthManager } from './auth/codexAuthManager';
 import { CodexIdentityManager, inputStartsNewTurn } from './codexIdentity';
 import { getCodexCompatibilityProfile, type CodexRequestIdentity } from './codexProtocol';
@@ -305,17 +305,44 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
     });
 
     if (!credentials) {
+      if (config.credentialsSource !== 'secretStorage' && !isOfficialChatGptEndpoint(config.baseURL)) {
+        // Signing in cannot help: ChatGPT credentials are withheld from this endpoint.
+        // Silent discovery runs often; keep the repeated notice out of the default log level.
+        this.outputChannel[options.silent ? 'debug' : 'warn']('provideLanguageModelChatInformation credentials withheld', {
+          reason: 'endpoint-not-allowed',
+          baseURL: normalizeBaseURL(config.baseURL)
+        });
+        if (!options.silent) {
+          // The codexAuth source never reads a saved API key, so offer the source setting instead.
+          const apiKeyAction = config.credentialsSource === 'codexAuth' ? 'Change Credential Source' : 'Set API Key';
+          const action = await vscode.window.showWarningMessage(
+            missingCredentialsMessage(config.baseURL, config.credentialsSource),
+            { modal: true },
+            'Open Settings',
+            apiKeyAction,
+            'Cancel'
+          );
+          if (action === 'Open Settings') {
+            await vscode.commands.executeCommand('workbench.action.openSettings', 'codexModelProvider.baseURL');
+          } else if (action === 'Set API Key') {
+            await vscode.commands.executeCommand('codexModelProvider.setApiKey');
+          } else if (action === 'Change Credential Source') {
+            await vscode.commands.executeCommand('workbench.action.openSettings', 'codexModelProvider.credentialsSource');
+          }
+        }
+        return [];
+      }
       if (!options.silent) {
         const action = await vscode.window.showWarningMessage(
           'Codex credentials are required.',
           { modal: true },
-          'Import auth.json',
+          'Sign in with ChatGPT',
           'Sign in with Device Code',
           'Cancel'
         );
 
-        if (action === 'Import auth.json') {
-          await vscode.commands.executeCommand('codexForCopilot.auth.importAuthJson');
+        if (action === 'Sign in with ChatGPT') {
+          await vscode.commands.executeCommand('codexForCopilot.auth.signInWithChatGPT');
         } else if (action === 'Sign in with Device Code') {
           await vscode.commands.executeCommand('codexForCopilot.auth.signInWithDeviceCode');
         }
@@ -353,7 +380,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
     latency.mark('credentialsResolved');
 
     if (!credentials) {
-      throw new Error('Codex credentials are missing. Run "Codex for Copilot: Import Codex auth.json".');
+      throw new Error(missingCredentialsMessage(config.baseURL, config.credentialsSource));
     }
 
     const convertedMessages = convertMessagesToResponsesInputWithStatefulMarker(messages);
@@ -1008,6 +1035,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
         const streamOptions: Parameters<typeof streamResponseText>[0] = {
         baseURL: config.baseURL,
         apiKey: credentials.apiKey,
+        credentialKind: credentials.kind,
         headers: credentials.headers,
         authManager: credentials.authManager,
         accountKey: credentials.accountKey,
@@ -1654,6 +1682,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
     const started = compatibilityProfile.enabled && preconnectCodexResponsesWebSocket({
       baseURL: config.baseURL,
       apiKey: credentials.apiKey,
+      credentialKind: credentials.kind,
       headers: credentials.headers,
       compatibilityProfile,
       authIdentity,
@@ -1727,6 +1756,7 @@ export class CodexModelProvider implements vscode.LanguageModelChatProvider {
         const count = await countInputTokens({
           baseURL: config.baseURL,
           apiKey: credentials.apiKey,
+          credentialKind: credentials.kind,
           headers: credentials.headers,
           authManager: credentials.authManager,
           accountKey: credentials.accountKey,

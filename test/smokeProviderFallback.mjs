@@ -21,6 +21,10 @@ const require = createRequire(import.meta.url);
 let performanceNow = () => Date.now();
 const performanceMock = { now: () => performanceNow() };
 const warningMessages = [];
+/** Every warning dialog with its buttons, and the button the next one returns (none by default). */
+const warningDialogs = [];
+let nextWarningAction;
+const executedCommands = [];
 let rewriteWebSocketURL;
 let configurationChangeListener;
 
@@ -151,12 +155,16 @@ const vscodeMock = {
     Required: 2
   },
   window: {
-    async showWarningMessage(message) {
+    async showWarningMessage(message, ...items) {
       warningMessages.push(message);
+      warningDialogs.push({ message, items: items.filter((item) => typeof item === 'string') });
+      return nextWarningAction;
     }
   },
   commands: {
-    async executeCommand() {}
+    async executeCommand(...args) {
+      executedCommands.push(args);
+    }
   },
   workspace: {
     getConfiguration(section) {
@@ -228,6 +236,7 @@ try {
   await runReasoningEffortTransitionSmokeTest({ supportsUpdates: false });
   if (process.env.CODEX_TEST_REASONING_ONLY !== '1') {
     await runProviderLimitErrorSmokeTest();
+    await runCustomEndpointCredentialDialogSmokeTest();
     runCanonicalReplayIntegritySmokeTest();
     await runUnauthorizedLegacyToolCallSmokeTest();
     await runNativeReplayValidationSmokeTest();
@@ -555,7 +564,7 @@ async function runNativeReplayValidationSmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: `native-validation-token-${accountId}`,
           accountId,
           revision: 'native-validation-revision',
@@ -656,6 +665,56 @@ async function runNativeReplayValidationSmokeTest() {
     configValues.transport = originalTransport;
     await closeServer(server);
   }
+}
+
+/** A custom endpoint withholds ChatGPT credentials; the dialog must offer a remedy that works for the source. */
+async function runCustomEndpointCredentialDialogSmokeTest() {
+  const originalBaseURL = configValues.baseURL;
+  const originalCredentialsSource = configValues.credentialsSource;
+  const savedHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  // An empty home keeps the developer's own ~/.codex/auth.json OPENAI_API_KEY out of the test.
+  process.env.HOME = join(tempDir, 'empty-home');
+  process.env.USERPROFILE = process.env.HOME;
+  configValues.baseURL = 'https://relay.example/backend-api/codex/responses';
+  const context = { secrets: { async get() { return undefined; } }, subscriptions: [] };
+  const discover = async (credentialsSource, action) => {
+    configValues.credentialsSource = credentialsSource;
+    warningDialogs.length = 0;
+    executedCommands.length = 0;
+    nextWarningAction = action;
+    const models = await new CodexModelProvider(context, createOutputChannel())
+      .provideLanguageModelChatInformation({ silent: false }, createCancellationToken());
+    assertEqual(models.length, 0, `${credentialsSource}: no models are listed without credentials`);
+    assertEqual(warningDialogs.length, 1, `${credentialsSource}: one credentials dialog is shown`);
+    return { dialog: warningDialogs[0], commands: executedCommands.map((args) => args.join(' ')) };
+  };
+
+  try {
+    const auto = await discover('auto', 'Set API Key');
+    assertEqual(JSON.stringify(auto.dialog.items), JSON.stringify(['Open Settings', 'Set API Key', 'Cancel']), 'auto: the dialog offers to save an API key');
+    assertEqual(JSON.stringify(auto.commands), JSON.stringify(['codexModelProvider.setApiKey']), 'auto: Set API Key runs its command');
+
+    const codexAuth = await discover('codexAuth', 'Change Credential Source');
+    assertEqual(
+      JSON.stringify(codexAuth.dialog.items),
+      JSON.stringify(['Open Settings', 'Change Credential Source', 'Cancel']),
+      'codexAuth: the dialog offers the credential source instead of a saved API key it would not read'
+    );
+    assertEqual(codexAuth.dialog.message.includes('credentialsSource to "auto"'), true, 'codexAuth: the message names the credential source change');
+    assertEqual(
+      JSON.stringify(codexAuth.commands),
+      JSON.stringify(['workbench.action.openSettings codexModelProvider.credentialsSource']),
+      'codexAuth: Change Credential Source opens that setting'
+    );
+  } finally {
+    nextWarningAction = undefined;
+    configValues.baseURL = originalBaseURL;
+    configValues.credentialsSource = originalCredentialsSource;
+    for (const [name, value] of Object.entries(savedHome)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+  console.log('Smoke test passed: a custom endpoint\'s credentials dialog offers a remedy that works for the credential source.');
 }
 
 async function runModelCatalogMetadataSmokeTest() {
@@ -775,8 +834,8 @@ async function runModelCatalogMetadataSmokeTest() {
 
     assertEqual(
       defaultAccountCatalog.map((model) => model.slug).join(','),
-      'gpt-5.3-codex-spark,codex-auto-review',
-      'hidden upstream models stay filtered by default while hidden Auto Review remains available'
+      'gpt-5.3-codex-spark',
+      'hidden upstream models, including Auto Review, stay filtered by default'
     );
     assertEqual(
       accountCatalog.map((model) => model.slug).join(','),
@@ -3175,7 +3234,7 @@ async function runAutoTransportHttpContinuationRecoverySmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'auto-continuation-token',
           accountId: 'auto-continuation-account',
           revision: 'auto-continuation-revision',
@@ -4191,7 +4250,7 @@ async function runNativeHostedCanonicalReplaySmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'native-replay-token',
           accountId: 'native-replay-account',
           revision: 'native-replay-revision',
@@ -4445,7 +4504,7 @@ async function runNativeHostedCrossThreadBudgetDowngradeSmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'cross-thread-token',
           accountId: 'cross-thread-account',
           revision: 'cross-thread-revision',
@@ -4731,7 +4790,7 @@ async function runNativeAutoFallbackRawStateIsolationSmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'fallback-isolation-token',
           accountId: 'fallback-isolation-account',
           revision: 'fallback-isolation-revision',
@@ -5051,7 +5110,7 @@ async function runNativeHostedToolOutputContinuationRecoverySmokeTest() {
     {
       async getCredentialSnapshot() {
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'native-ws-replay-token',
           accountId: 'native-ws-replay-account',
           revision: 'native-ws-replay-revision',
@@ -5923,7 +5982,8 @@ async function runProviderAccountKeyPinningSmokeTest() {
       return credential('account-a-new-token');
     }
   };
-  const context = { subscriptions: [] };
+  // A loopback mock receives the signed-in token only in ExtensionMode.Test.
+  const context = { subscriptions: [], extensionMode: 3 };
   const provider = new CodexModelProvider(
     context,
     createOutputChannel(),
@@ -7263,7 +7323,7 @@ async function runLocalTokenEstimateDiagnosticSmokeTest() {
       async getCredentialSnapshot() {
         credentialSnapshotCount += 1;
         return {
-          source: 'legacyCodexFile',
+          source: 'extensionOAuth',
           accessToken: 'local-estimate-token',
           revision: 'local-estimate-revision',
           refreshable: false
@@ -7330,15 +7390,15 @@ async function runProviderLimitErrorSmokeTest() {
   try {
     for (const { code, backendMessage, expectedMessage } of [
       { code: 'usage_limit_reached', backendMessage: 'The usage limit has been reached.',
-        expectedMessage: 'Codex usage limit reached. Try again after your usage resets, or switch accounts.' },
+        expectedMessage: 'Codex usage limit reached. Try again after your usage resets.' },
       { code: 'usage_limit_reached', backendMessage: 'Backend detail. Try again at 12:00.',
-        expectedMessage: 'Codex usage limit reached. Try again at 12:00, or switch accounts.' },
+        expectedMessage: 'Codex usage limit reached. Try again at 12:00.' },
       { code: 'rate_limit_exceeded', backendMessage: 'Backend detail. Try again in 12.3s.',
         expectedMessage: 'Codex is temporarily rate limited. Try again in 12.3s.' },
       { code: 'rate_limit_exceeded', backendMessage: 'Too many requests.',
         expectedMessage: 'Codex is temporarily rate limited. Try again shortly.' },
       { code: 'usage_limit_reached', backendMessage: '429 {"error":{"message":"Usage limit reached. try again tomorrow."}}',
-        expectedMessage: 'Codex usage limit reached. Try again tomorrow, or switch accounts.' },
+        expectedMessage: 'Codex usage limit reached. Try again tomorrow.' },
       { code: 'invalid_request_error', backendMessage: 'Backend detail. Try again at 12:00.' }
     ]) {
       let requests = 0;

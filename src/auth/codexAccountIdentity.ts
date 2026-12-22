@@ -1,5 +1,5 @@
 import { decodeJwtPayload } from './codexJwt';
-import type { CodexTokenData, RefreshableCodexCredentialRecord } from './codexAuthTypes';
+import type { CodexCredentialRecord, CodexTokenData } from './codexAuthTypes';
 
 export interface CodexAccountIdentity {
   userId?: string;
@@ -19,7 +19,7 @@ export function parseCodexAccountIdentity(tokens: CodexTokenData, email?: string
   };
 }
 
-export function identityForCredential(record: RefreshableCodexCredentialRecord): CodexAccountIdentity {
+export function identityForCredential(record: CodexCredentialRecord): CodexAccountIdentity {
   return parseCodexAccountIdentity(record.tokens, record.email);
 }
 

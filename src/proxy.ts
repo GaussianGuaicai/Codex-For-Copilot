@@ -30,8 +30,13 @@ export function shouldBypassProxy(baseURL: string, environment: NodeJS.ProcessEn
     .filter((value): value is string => Boolean(value?.trim()))
     .join(',');
   const targetHostname = normalizeProxyHostname(url.hostname);
+  // Loopback traffic never goes through a proxy: a proxy cannot reach this machine's loopback
+  // interface, and plaintext loopback requests may carry ChatGPT credentials.
+  if (targetHostname === 'localhost' || targetHostname === '127.0.0.1' || targetHostname === '::1') {
+    return true;
+  }
   if (!noProxy) {
-    return targetHostname === 'localhost' || targetHostname === '127.0.0.1' || targetHostname === '::1';
+    return false;
   }
   return noProxy.split(',').some((entry) => {
     const pattern = entry.trim().toLowerCase();

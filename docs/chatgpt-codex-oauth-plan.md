@@ -6,6 +6,8 @@ Implementation plan for adding first-party ChatGPT Codex OAuth sign-in, credenti
 
 This document is intended to be executed directly by Codex. Keep the implementation in this pull request and update the checklist as work progresses.
 
+> **Superseded in part:** the `auth.json` import, the `importedAuthJson` and `legacyCodexFile` credential sources, and reading Codex CLI tokens from `~/.codex/auth.json` have since been removed. Stored copies are deleted on activation without revocation. The sections below that describe them are historical.
+
 ## Goal
 
 Allow users to sign in to Codex For Copilot with their ChatGPT account without installing Codex CLI or manually importing `~/.codex/auth.json`.

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { buildCodexAccountUsageDisplay, fetchCodexAccountUsage, type CodexAccountUsageSnapshot } from './accountUsage';
 import type { CodexAuthManager } from './auth/codexAuthManager';
 import { getProviderConfig } from './config';
-import { getApiCredentials, getCodexCredentialsForAccount, type ApiCredentials } from './secrets';
+import { getApiCredentials, getCodexCredentialsForAccount, isOfficialChatGptEndpoint, type ApiCredentials } from './secrets';
 import { type CodexLogSink, CodexLogger, createCodexLogger } from './codexLogger';
 import { resolveRequestIdentity } from './codexRequestIdentity';
 
@@ -111,25 +111,21 @@ export class CodexAccountUsageStatusBar implements vscode.Disposable {
       return;
     }
 
-    interface UsagePick extends vscode.QuickPickItem {
-      accountKey?: string;
-    }
-
-    const items: UsagePick[] = [...this.usageByAccount.values()].map((entry) => {
+    // This view only reports limits. Account switching stays in "Switch Codex Account" so
+    // limits are never presented next to a shortcut for moving to another account.
+    const items: vscode.QuickPickItem[] = [...this.usageByAccount.values()].map((entry) => {
       if (entry.error || !entry.snapshot) {
         return {
           label: `${entry.isActive ? '$(check) ' : ''}${entry.label}`,
           description: entry.isActive ? 'active' : '',
-          detail: 'Usage unavailable (failed to load)',
-          accountKey: entry.accountKey
+          detail: 'Usage unavailable (failed to load)'
         };
       }
       const display = buildCodexAccountUsageDisplay(entry.snapshot, this.selectedModel);
       return {
         label: `${entry.isActive ? '$(check) ' : ''}${entry.label}`,
         description: [entry.isActive ? 'active' : '', display.compactText ?? ''].filter(Boolean).join('  '),
-        detail: display.tooltip.replace(/\n/g, '  •  '),
-        accountKey: entry.accountKey
+        detail: display.tooltip.replace(/\n/g, '  •  ')
       };
     });
 
@@ -138,28 +134,12 @@ export class CodexAccountUsageStatusBar implements vscode.Disposable {
       [...items, { label: '', kind: vscode.QuickPickItemKind.Separator }, actions],
       {
         title: 'Codex Account Limits',
-        placeHolder: 'Select an account to set it active, or refresh all.'
+        placeHolder: 'Account limits. Select "Refresh all" to reload them.'
       }
     );
 
-    if (!picked) {
-      return;
-    }
-
     if (picked === actions) {
       await this.refresh();
-      return;
-    }
-
-    const selected = (picked as UsagePick).accountKey;
-    if (selected && this.authManager) {
-      const entry = this.usageByAccount.get(selected);
-      if (entry && !entry.isActive) {
-        await this.authManager.switchAccount(selected);
-        vscode.window.showInformationMessage(`Active Codex account switched to ${entry.label}.`);
-        // Switching fires onDidChangeAuth which triggers a refresh; render immediately too.
-        this.renderActive();
-      }
     }
   }
 
@@ -176,7 +156,7 @@ export class CodexAccountUsageStatusBar implements vscode.Disposable {
     if (!activeCredentials || activeCredentials.kind !== 'codexAccessToken') {
       this.usageByAccount.clear();
       this.statusBarItem.hide();
-      logger.debug('refresh.skipped', { reason: 'credentials-unavailable' });
+      logger.debug('refresh.skipped', { reason: isOfficialChatGptEndpoint(config.baseURL) ? 'credentials-unavailable' : 'endpoint-not-allowed' });
       return;
     }
 
